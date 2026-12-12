@@ -2,6 +2,7 @@ package ru.oprawa.kinozal
 
 import kotlinx.coroutines.*
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
@@ -268,23 +269,45 @@ private suspend fun DetailsRequest.read(path: String, body: JSONObject): JSONObj
     return response
 }
 
-internal suspend fun loadAccountProfiles(tv: DetailsRequest, web: DetailsRequest): List<AccountProfile> {
-    val path = "account/accounts_list"
-    val channels = tv.read(path, accountListBody())?.let(::parseAccountProfiles).orEmpty()
-    if (channels.size > 1) return channels
-    val alternate = web.read(path, webAccountListBody())?.let(::parseAccountProfiles).orEmpty()
-    if (channels.isEmpty()) return alternate
-    // OAuth may expose just one active channel. Never merge unrelated lists or
-    // substitute another active channel when the two clients disagree.
-    val current = channels.single()
-    return if (current.selected && alternate.size > 1 && alternate.confirmsProfile(current)) alternate else channels
+// A signed-out response from a single surface (especially WEB) does not
+// invalidate the TV session. Let token failures and cancellation propagate.
+private suspend fun DetailsRequest.optionalDetail(path: String, body: JSONObject): JSONObject? {
+    val result = try { read(path, body) }
+    catch (_: AccountSignInRequired) { null }
+    catch (_: JSONException) { null }
+    currentCoroutineContext().ensureActive()
+    return result
 }
 
-internal suspend fun loadAccountIdentity(tv: DetailsRequest, web: DetailsRequest): AccountIdentity? {
-    tv.read("account/account_menu", JSONObject())?.let(::parseAccountIdentity)?.let { return it }
-    tv.read("account/accounts_list", JSONObject())?.let(::parseAccountIdentity)?.let { return it }
-    return web.read("account/account_menu", JSONObject())?.let(::parseAccountIdentity)
+internal suspend fun loadAccountIdentity(tv: DetailsRequest): AccountIdentity? {
+    tv.optionalDetail("account/account_menu", JSONObject())?.let(::parseAccountIdentity)?.let { return it }
+    return tv.optionalDetail("account/accounts_list", JSONObject())?.let(::parseAccountIdentity)
 }
+
+internal class ChannelDetails(val identity: AccountIdentity?, val profiles: List<AccountProfile>)
+
+internal suspend fun loadChannelDetails(tv: DetailsRequest, web: DetailsRequest): ChannelDetails {
+    val path = "account/accounts_list"
+    val channels = tv.optionalDetail(path, accountListBody())?.let(::parseAccountProfiles).orEmpty()
+    val selected = channels.singleOrNull { it.selected }
+    val identity = selected?.identity ?: loadAccountIdentity(tv)
+    val primary = ChannelDetails(identity, channels)
+    if (channels.size > 1 || identity == null ||
+        (selected?.pageId == null && identity.handle.isBlank())) return primary
+
+    // WEB may supply more switch targets, never the active identity. When the
+    // TV switcher is unavailable, the TV menu's exact handle is the only anchor.
+    val alternate = web.optionalDetail(path, webAccountListBody())?.let(::parseAccountProfiles).orEmpty()
+    if (alternate.size <= 1) return primary
+    val active = alternate.singleOrNull { it.selected } ?: return primary
+    val same = if (selected != null) alternate.confirmsProfile(selected)
+        else active.identity.handle.equals(identity.handle, ignoreCase = true)
+    if (!same) return primary
+    return ChannelDetails(identity, alternate.map { if (it.selected) it.copy(identity = identity) else it })
+}
+
+internal suspend fun loadAccountProfiles(tv: DetailsRequest, web: DetailsRequest): List<AccountProfile> =
+    loadChannelDetails(tv, web).profiles
 
 internal suspend fun loadAccountSearches(tv: DetailsRequest, web: DetailsRequest): List<String> {
     for (request in listOf(tv, web)) {
@@ -319,8 +342,8 @@ internal suspend fun <T> readChannelDetails(generation: () -> Long, tv: DetailsR
     }
 }
 
-internal suspend fun TvAccount.identity(): AccountIdentity? =
-    readChannelDetails({ version.value },::readAccount,::readWebAccount,::loadAccountIdentity)
+internal suspend fun TvAccount.channelDetails(): ChannelDetails =
+    readChannelDetails({ version.value },::readAccount,::readWebAccount,::loadChannelDetails)
 
 internal suspend fun TvAccount.profiles(): List<AccountProfile> =
     readChannelDetails({ version.value },::readAccount,::readWebAccount,::loadAccountProfiles)

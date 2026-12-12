@@ -113,4 +113,27 @@ class LiveTransitionTest {
         assertEquals(listOf(10_000L,30_000L,60_000L),(1..3).map { nextBroadcastCheck(0,0,it) })
         assertEquals(120_000L,nextBroadcastCheck(600_000,0,0))
     }
+
+    @Test fun scheduledStartCanBrieflyLackHlsOnlyAfterThePlayerConfirmedWaiting() {
+        val missing = assertThrows(NoTubeStream::class.java) {
+            selectTubeTransport(true,TubeRoute.AUTO,0,{ null },{ error("No live fallback to direct VOD") })
+        }
+        assertNull(waitingRetry(missing,0,confirmedWait = false))
+        assertFalse(temporaryTubeFailure(missing))
+        val first = checkNotNull(waitingRetry(missing,0,confirmedWait = true))
+        val second = checkNotNull(waitingRetry(UnknownHostException(),first,confirmedWait = true))
+        val third = checkNotNull(waitingRetry(missing,second,confirmedWait = true))
+        assertEquals(listOf(10_000L,30_000L,60_000L),listOf(first,second,third).map { nextBroadcastCheck(0,0,it) })
+        assertNull(waitingRetry(missing,third,confirmedWait = true))
+        assertNull(broadcastOffer(id,BroadcastIntent.LIVE,live))
+    }
+
+    @Test fun confirmedWaitNeverExtendsToAnAccessDenialOrEnd() {
+        for (error in listOf(PrivateContentException("private"),ContentNotAvailableException("removed"),
+            ContentNotAvailableException("blocked",SocketTimeoutException()), TubeHttpError(401),
+            TubeHttpError(403), TubeHttpError(404), TubeHttpError(429), CancellationException(),
+            BroadcastEnded(id),IOException(NoTubeStream()),NoTubeStream().initCause(TubeHttpError(403)))) {
+            assertNull(waitingRetry(error,0,confirmedWait = true))
+        }
+    }
 }

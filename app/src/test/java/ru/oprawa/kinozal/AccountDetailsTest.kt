@@ -264,22 +264,86 @@ class AccountDetailsTest {
 
     @Test fun accountRequestsStopAfterFindingAnActiveChannel() = runBlocking {
         val calls = mutableListOf<String>()
-        val identity = loadAccountIdentity({ path, body ->
+        val identity = loadAccountIdentity { path, body ->
             assertEquals(0, body.length())
             calls.add(path)
             if (path == "account/account_menu") throw IOException()
             page(JSONObject().put("accountItem", selected))
-        }, { _, _ -> error("Unexpected fallback") })
+        }
         assertEquals("@example", identity?.handle)
         assertEquals(listOf("account/account_menu", "account/accounts_list"), calls)
     }
 
-    @Test fun webFallbackUsesAccountMenuOnly() = runBlocking {
-        val result = loadAccountIdentity({ _, _ -> JSONObject() }, { path, _ ->
+    @Test fun webCannotNameTheActiveChannelWithoutTvConfirmation() = runBlocking {
+        val result = loadChannelDetails({ _, _ -> JSONObject() }) { _, _ ->
+            error("No active TV identity to compare with WEB")
+        }
+        assertNull(result.identity)
+        assertTrue(result.profiles.isEmpty())
+    }
+
+    @Test fun optionalWebRejectionKeepsSelectedTvChannel() = runBlocking {
+        val tv: DetailsRequest = { _, _ -> profiles(channel("@owner", active = true)) }
+        val denied = loadChannelDetails(tv) { _, _ -> throw AccountSignInRequired() }
+        assertEquals("@owner", denied.identity?.handle)
+        assertEquals(denied.identity, denied.profiles.single().identity)
+        val malformed = loadChannelDetails(tv) { _, _ -> throw org.json.JSONException("invalid") }
+        assertEquals(denied.profiles, malformed.profiles)
+    }
+
+    @Test fun deniedTvSwitcherCanUseTvMenuAndMatchingWebDestinations() = runBlocking {
+        val tv: DetailsRequest = { path, _ ->
+            if (path == "account/accounts_list") throw AccountSignInRequired()
             assertEquals("account/account_menu", path)
             menu()
-        })
-        assertEquals("Тестовый канал", result?.name)
+        }
+        val matching = loadChannelDetails(tv) { _, _ ->
+            profiles(channel("@brand", pageId), channel("@EXAMPLE", active = true))
+        }
+        assertEquals("Тестовый канал", matching.identity?.name)
+        assertEquals(matching.identity, matching.profiles.single { it.selected }.identity)
+        assertEquals("@brand", matching.profiles.single { !it.selected }.identity.handle)
+
+        val different = loadChannelDetails(tv) { _, _ ->
+            profiles(channel("@brand", pageId), channel("@other", active = true))
+        }
+        assertEquals("@example", different.identity?.handle)
+        assertTrue(different.profiles.isEmpty())
+        val denied = loadChannelDetails(tv) { _, _ -> throw AccountSignInRequired() }
+        assertEquals(different.identity, denied.identity)
+        assertTrue(denied.profiles.isEmpty())
+    }
+
+    @Test fun sameNameCannotOverrideConflictingPageIdOrMissingHandle() = runBlocking {
+        val brand = loadChannelDetails({ _, _ -> profiles(channel("@brand", pageId, true)) }) { _, _ ->
+            profiles(channel("@brand", "988", true), channel("@owner"))
+        }
+        assertEquals(pageId, brand.profiles.single().pageId)
+        val owner = loadChannelDetails({ _, _ -> profiles(channel("", active = true)) }) { _, _ ->
+            error("Display name is not an identifier")
+        }
+        assertEquals("Одинаковое имя", owner.identity?.name)
+        assertEquals(1, owner.profiles.size)
+    }
+
+    @Test fun revokedSessionAndCancellationAreNotOptionalWebFailures() {
+        val tv: DetailsRequest = { _, _ -> profiles(channel("@owner", active = true)) }
+        val revoked = assertThrows(LoginFailure::class.java) {
+            runBlocking { loadChannelDetails(tv) { _, _ -> throw LoginFailure(LoginIssue.REVOKED) } }
+        }
+        assertEquals(LoginIssue.REVOKED, revoked.issue)
+        assertThrows(CancellationException::class.java) {
+            runBlocking { loadChannelDetails(tv) { _, _ -> throw CancellationException() } }
+        }
+        var revision = 1L
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                readChannelDetails({ revision }, tv, { _, _ ->
+                    revision++
+                    throw AccountSignInRequired()
+                }, ::loadChannelDetails)
+            }
+        }
     }
 
     @Test fun followsOnlyServiceAdvertisedSearchHistoryParams() = runBlocking {

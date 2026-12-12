@@ -131,7 +131,7 @@ class PrivateSessionTest {
         }
         val offline: DetailsRequest = { _,_ -> generation++; throw IOException() }
         assertThrows(CancellationException::class.java) {
-            runBlocking { readChannelDetails({ generation },offline,forbidden,::loadAccountIdentity) }
+            runBlocking { readChannelDetails({ generation },offline,forbidden,::loadChannelDetails) }
         }
     }
 }

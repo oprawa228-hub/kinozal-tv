@@ -14,9 +14,16 @@ internal fun SettingsIdentity(h: HomeState, tv: TvAccount) {
         if(h.connected && (h.identity == null || h.profiles.isEmpty())) {
             h.identityLoading = true
             try {
-                h.profiles = tv.profiles()
-                h.identity = h.profiles.singleOrNull { it.selected }?.identity ?: tv.identity()
+                val details = tv.channelDetails()
+                h.profiles = details.profiles
+                h.identity = details.identity
             } catch(e: CancellationException) { throw e }
+            catch(e: LoginFailure) {
+                if (e.issue == LoginIssue.REVOKED) {
+                    h.profiles = emptyList()
+                    h.identity = null
+                }
+            }
             catch(_: Exception) { /* Account controls stay available without an identity. */ }
             finally { h.identityLoading = false }
         }

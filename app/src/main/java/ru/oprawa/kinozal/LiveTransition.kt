@@ -50,8 +50,12 @@ internal fun archiveUnavailable(error: Throwable, id: String, intent: BroadcastI
 }
 
 /** Scheduled streams should survive a transient outage, but never poll a denial. */
-internal fun waitingRetry(error: Throwable?, previous: Int): Int? {
-    if (previous !in 0..2 || error is CancellationException) return null
+internal fun waitingRetry(error: Throwable?, previous: Int, confirmedWait: Boolean = false): Int? {
+    if (previous !in 0..2 || error is CancellationException || error is ContentNotAvailableException ||
+        error is BroadcastEnded || error is TubeHttpError && error.code !in 502..504) return null
+    // At the start of a scheduled live stream YouTube can remove its offline slate
+    // before supplying the HLS URL. Share the outage budget, never retry ordinary VOD.
+    if (error is NoTubeStream) return (previous + 1).takeIf { confirmedWait && error.cause == null }
     val temporary = error == null || temporaryTubeFailure(error) ||
         generateSequence(error) { it.cause }.take(8).any { it is UnknownHostException }
     return if (temporary) previous + 1 else null

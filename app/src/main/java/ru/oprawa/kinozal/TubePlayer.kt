@@ -25,6 +25,8 @@ internal fun TubePlayer(
     var resolved by remember { mutableStateOf<TubePlayback?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var upcoming by remember { mutableStateOf(film.scheduledAt.takeIf { it > 0 }?.let { UpcomingLive(it,film) }) }
+    // A cached catalogue date can outlive the stream. Only /player confirms the wait.
+    var confirmedWait by remember { mutableStateOf(false) }
     var intent by remember { mutableStateOf(BroadcastIntent.initial(film)) }
     var offer by remember { mutableStateOf<BroadcastOffer?>(null) }
     var interruptions by remember { mutableIntStateOf(0) }
@@ -86,7 +88,8 @@ internal fun TubePlayer(
             fun current() = visible && retry == attempt && host.lifecycle.currentState
                 .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
             fun failed(error: Throwable?, reason: String) {
-                val next = if (waiting != null) waitingRetry(error, interruptions) else null
+                val next = if (waiting != null && intent == BroadcastIntent.LIVE)
+                    waitingRetry(error, interruptions, confirmedWait) else null
                 if (next != null) interruptions = next
                 else failure = reason
             }
@@ -105,6 +108,7 @@ internal fun TubePlayer(
                 if (result != null) {
                     offer = broadcastOffer(film.id,intent,result.film)
                     upcoming = null
+                    confirmedWait = false
                     interruptions = 0
                     if (offer != null) {
                         recoveryPosition = null
@@ -118,6 +122,7 @@ internal fun TubePlayer(
                 ensureActive()
                 if (!current()) return@LaunchedEffect
                 upcoming = e
+                confirmedWait = true
                 intent = BroadcastIntent.LIVE
                 interruptions = 0
                 recoveryPosition = null
@@ -129,6 +134,7 @@ internal fun TubePlayer(
                 if (!current()) return@LaunchedEffect
                 if (archiveUnavailable(e,film.id,intent)) {
                     upcoming = null
+                    confirmedWait = false
                     intent = BroadcastIntent.CHECK_ARCHIVE
                     failure = "Запись эфира сейчас недоступна"
                     return@LaunchedEffect
@@ -176,7 +182,7 @@ internal fun TubePlayer(
                         }
                     }
                     Label(broadcastStart(waiting.at,now),19,SettingsMint,true)
-                    if (interruptions > 0 && !checking) Label("Нет ответа. Проверим ещё раз автоматически",16,Muted)
+                    if (interruptions > 0 && !checking) Label("Проверим ещё раз автоматически",16,Muted)
                     Chip(if (checking) "Проверяем…" else "Проверить сейчас",true)
                 } else Label(when {
                     route == TubeRoute.ONLY_DIRECT || route == TubeRoute.ONLY_HLS -> "Пробуем другой формат…"
