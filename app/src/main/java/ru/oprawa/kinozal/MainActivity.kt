@@ -30,6 +30,20 @@ class MainActivity : ComponentActivity() {
     var webKeys = false
     var upperLayer: ((Remote) -> Unit)? = null
     private fun route(key: Remote) { (upperLayer ?: inputs.lastOrNull()?.handle)?.invoke(key) }
+    private val playerInput get() = if (webKeys || upperLayer != null) null else inputs.lastOrNull()?.player
+    private val seekHold = PlayerHold()
+    private val seekPulse = object : Runnable {
+        override fun run() {
+            if (seekHold.repeat(playerInput, SystemClock.uptimeMillis())) {
+                window.decorView.postDelayed(this,PlayerHold.INTERVAL)
+            }
+        }
+    }
+
+    private fun stopSeeking() {
+        if (seekHold.repeating) window.decorView.removeCallbacks(seekPulse)
+        seekHold.cancel()
+    }
     override fun onResume() {
         super.onResume()
         onForeground()
@@ -75,6 +89,7 @@ class MainActivity : ComponentActivity() {
                     val density = LocalDensity.current
                     val textScale = if (library.flag("bigText",false)) 1.15f else 1f
                     CompositionLocalProvider(LocalLibrary provides library,
+                        LocalTvAccount provides tv,
                         LocalDensity provides Density(density.density, density.fontScale * textScale)) {
                         var current by remember { mutableStateOf<Film?>(null) }
                         var guide by remember { mutableStateOf(false) }
@@ -85,7 +100,7 @@ class MainActivity : ComponentActivity() {
                         val home = remember { HomeState(library) }
                         val film = current
                         fun close() { guide = false; current = null }
-                        BackHandler { route(Remote.BACK) }
+                        BackHandler { stopSeeking(); route(Remote.BACK) }
                         DisposableEffect(film) {
                             if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -101,6 +116,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        stopSeeking()
         releaseRight(false)
         inputs.lastOrNull()?.pause?.invoke()
         held = false
@@ -108,9 +124,20 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) stopSeeking()
+    }
+
     private fun handleRemote(event: KeyEvent): Boolean {
-        if (webKeys && event.keyCode != KeyEvent.KEYCODE_BACK) return false
         val down = event.action == KeyEvent.ACTION_DOWN
+        val first = down && event.repeatCount == 0
+        if (first) stopSeeking()
+        if (seekHold.owns(event.keyCode)) {
+            if (!down) stopSeeking()
+            return true
+        }
+        if (webKeys && event.keyCode != KeyEvent.KEYCODE_BACK) return false
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if(down && event.repeatCount == 0 && upperLayer == null && shortSpeed != null) {
                 rightTarget = shortSpeed
@@ -121,6 +148,10 @@ class MainActivity : ComponentActivity() {
                 if (!down) releaseRight(!event.isCanceled)
                 return true
             }
+        }
+        if (first && seekHold.start(event.keyCode,playerInput,SystemClock.uptimeMillis())) {
+            if (seekHold.repeating) window.decorView.postDelayed(seekPulse,PlayerHold.DELAY)
+            return true
         }
         val cmd = when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
@@ -149,12 +180,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal class InputTarget(var pause: () -> Unit, var handle: (Remote) -> Unit)
+internal class InputTarget(var pause: () -> Unit, var handle: (Remote) -> Unit, val player: PlayerInput? = null)
 
 @Composable
 fun RemoteHandler(pause: () -> Unit = {}, handler: (Remote) -> Unit) {
+    PlayerRemoteHandler(null,pause,handler)
+}
+
+@Composable
+internal fun PlayerRemoteHandler(player: PlayerInput?, pause: () -> Unit, handler: (Remote) -> Unit) {
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
-    val target = remember(host) { InputTarget(pause,handler) }
+    val target = remember(host,player) { InputTarget(pause,handler,player) }
     DisposableEffect(target) {
         host.inputs.add(target)
         onDispose { host.inputs.remove(target); host.webKeys = false }

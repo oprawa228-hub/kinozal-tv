@@ -27,7 +27,7 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
         undo = list to entry
     }
     val commands = linkedMapOf<String,()->Unit>()
-    if (signedIn) {
+    if (signedIn || f.kind != Kind.VIDEO) {
         when (f.kind) {
             Kind.VIDEO -> commands["Смотреть"] = { finish(); play(f) }
             Kind.CHANNEL -> commands["Открыть канал"] = { finish(); h.openCollection(f) }

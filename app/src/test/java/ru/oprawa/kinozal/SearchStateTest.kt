@@ -41,7 +41,7 @@ class SearchStateTest {
             state.hideHistory()
             assertEquals(0, state.recent)
             assertEquals(SearchFocus.MICROPHONE, state.focus)
-            state.intoList(localHistory = false, hasRecent = true)
+            state.intoList(localHistory = false, hasRecent = false)
             assertEquals(SearchFocus.MICROPHONE, state.focus)
         }
         state.enterEditor()
@@ -56,6 +56,29 @@ class SearchStateTest {
         state.enterEditor()
         state.intoList(localHistory = true, hasRecent = false)
         assertEquals(SearchFocus.SAVE, state.focus)
+    }
+
+    @Test fun accountRowsStayReadOnlyAtTheEndOfTheList() {
+        val state = SearchState()
+        state.intoList(localHistory = false, hasRecent = true)
+        assertEquals(SearchFocus.QUERY, state.focus)
+        state.nextRecent(1, localHistory = false)
+        state.nextRecent(1, localHistory = false)
+        assertEquals(1, state.recent)
+        assertEquals(SearchFocus.QUERY, state.focus)
+        state.nextRecent(1, localHistory = true)
+        assertEquals(SearchFocus.SAVE, state.focus)
+    }
+
+    @Test fun replayedQueryKeepsItsPrivateOriginOnRetryButNotAfterEditing() {
+        val state = SearchState()
+        state.change("Космос", confirmed = true, expanded = true, accountSearch = true)
+        assertTrue(state.pending!!.fromAccount)
+        state.complete(state.pending!!, false, null)
+        state.change("Космос", confirmed = true, expanded = true)
+        assertTrue(state.pending!!.fromAccount)
+        state.change("Другая фраза", confirmed = true, expanded = true)
+        assertFalse(state.pending!!.fromAccount)
     }
 
     @Test fun accountModeKeepsPublicSuggestionsVoiceAndRetryReachable() {

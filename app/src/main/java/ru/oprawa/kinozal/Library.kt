@@ -11,13 +11,14 @@ data class Film(
     val id: String, val title: String, val author: String, val live: Boolean = false,
     val youtube: Boolean = true, val length: Long = 0, val thumb: String = "",
     val channelId: String = "", val kind: Kind = Kind.VIDEO, val info: String = "",
-    val published: Long = 0, val short: Boolean = false, val stream: String = ""
+    val published: Long = 0, val short: Boolean = false, val stream: String = "",
+    val authorThumb: String = "", val publishedText: String = ""
 ) {
     val key get() = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
     fun channel(): Film? = when {
         kind == Kind.CHANNEL -> this
         channelId.isBlank() -> null
-        else -> Film(channelId, author, author, kind = Kind.CHANNEL)
+        else -> Film(channelId, author, author, kind = Kind.CHANNEL, thumb = authorThumb, channelId = channelId)
     }
 }
 
@@ -58,7 +59,7 @@ internal fun encodeFilms(items: List<Film>): String = JSONArray().apply {
     items.forEach { f ->
         put(JSONObject().put("id",f.id).put("title",f.title).put("author",f.author).put("live",f.live)
             .put("yt",f.youtube).put("length",f.length).put("thumb",f.thumb).put("channel",f.channelId)
-            .put("kind",f.kind.name).put("info",f.info.take(5000)).put("date",f.published).put("short",f.short))
+            .put("kind",f.kind.name).put("info",f.info.take(5000)).put("date",f.published).put("authorThumb",f.authorThumb).put("publishedText",f.publishedText).put("short",f.short))
     }
 }.toString()
 
@@ -75,7 +76,8 @@ internal fun decodeFilms(raw: String, allowedMedia: List<Film> = controls): List
             val kind = Kind.entries.find { it.name == obj.optString("kind") } ?: continue
             add(Film(id,obj.optString("title"),obj.optString("author"),obj.optBoolean("live"),
                 true,obj.optLong("length"),obj.optString("thumb"),obj.optString("channel"),kind,
-                obj.optString("info"),obj.optLong("date"),obj.optBoolean("short")))
+                obj.optString("info"),obj.optLong("date"),obj.optBoolean("short"),
+                authorThumb = obj.optString("authorThumb"), publishedText = obj.optString("publishedText")))
         }
     }.distinctBy { it.key }
 }

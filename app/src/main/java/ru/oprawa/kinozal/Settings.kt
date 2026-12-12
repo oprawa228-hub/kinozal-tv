@@ -132,8 +132,8 @@ private suspend fun persist(prefs: SharedPreferences, name: String, value: Any?)
     }
 
 @Composable
-fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: () -> Unit,
-             sections: () -> Unit, account: () -> Unit) {
+internal fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: () -> Unit,
+             sections: () -> Unit, account: () -> Unit, identity: AccountIdentity?, identityLoading: Boolean) {
     val scope = rememberCoroutineScope()
     var group by remember(library) { mutableStateOf(SettingsGroup.ACCOUNT) }
     var inside by remember(library) { mutableStateOf(false) }
@@ -281,7 +281,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                     else -> SettingsGroup.entries.forEach { entry ->
                         val icon = if (entry == SettingsGroup.EXTRA) UPDATE else entry.rows.first()
                         SettingsRow(entry.title, icon, group == entry, when {
-                            entry == SettingsGroup.ACCOUNT -> ACCOUNT.value(library)
+                            entry == SettingsGroup.ACCOUNT -> if(library.signedIn) "✓" else "Войти"
                             entry != SettingsGroup.SPONSOR -> ""
                             library.mode == SkipMode.OFF && library.marks -> "Только метки"
                             else -> modeLabel(library.mode)
@@ -291,7 +291,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                 if (message != null) Label(message.orEmpty(), 15, Muted, lines = 2,
                     modifier = Modifier.padding(start = 12.dp, top = 7.dp))
             }
-            SettingsPreview(library, item, if (picker) cursor else null)
+            SettingsPreview(library, item, if (picker) cursor else null, identity, identityLoading)
         }
     }
 }

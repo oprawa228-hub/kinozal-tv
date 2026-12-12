@@ -68,7 +68,7 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
                     Box(Modifier.width(41.dp),contentAlignment=Alignment.Center) {
                         if(channel != null) Avatar(channel) else Glyph(page!!,color)
                     }
-                    if(expanded) Label(if(page==Page.ACCOUNT && !h.connected) "Войти в YouTube" else channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
+                    if(expanded) Label(channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
                 }
             }
         }
@@ -79,8 +79,7 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
             if(expanded) Label("Закреплённые",13,Muted,modifier=Modifier.padding(start=65.dp,top=(cap+5).dp))
             pins.drop(first).take(3).forEachIndexed { i,film -> line(null,rows+first+i,cap+33+i*44,film) }
         }
-        line(Page.ACCOUNT,entries.size+pins.size,432)
-        line(Page.SETTINGS,entries.size+pins.size+1,476)
+        line(Page.SETTINGS,entries.size+pins.size,476)
     }
 }
 
@@ -115,6 +114,8 @@ fun ListPane(h: HomeState) {
             Page.SUBS -> {
                 if(!h.connected) item("Войти в YouTube",h.loginRow)
                 if(owners.isNotEmpty() || h.connected) item("Все каналы",h.channel=="",end=if(h.connected) "" else owners.size.toString())
+                if(h.connected && owners.isEmpty() && h.channelsLoading) Label("Загрузка каналов…",14,Muted,modifier=Modifier.padding(10.dp))
+                if(h.connected && h.channelsFailed && !h.channelsLoading && owners.isEmpty()) Label("Каналы не загрузились. ОК — повторить.",14,Muted,lines=3,modifier=Modifier.padding(10.dp))
                 if(h.hasMore) item("Ещё видео",h.channel==MORE_ROW,end="${h.loadedOwners}/${owners.size}")
                 val count = if(h.connected) 7 else if(h.hasMore) 4 else 5
                 val at = if(h.channel=="+") owners.size else h.listIndex

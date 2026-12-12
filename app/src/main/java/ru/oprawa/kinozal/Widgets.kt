@@ -172,8 +172,60 @@ fun VideoCard(f: Film, focus: Boolean, lib: Library, modifier: Modifier, compact
 
 @Composable
 fun Avatar(film: Film, diameter: Int = 26) {
-    Poster(if(film.kind == Kind.CHANNEL || !film.youtube) film else film.channel() ?: film,
-        Modifier.size(diameter.dp).clip(CircleShape))
+    val portrait = when {
+        film.kind == Kind.CHANNEL || !film.youtube -> film
+        else -> film.channel() ?: Film("",film.author,film.author,kind=Kind.CHANNEL,thumb=film.authorThumb)
+    }
+    Poster(portrait,Modifier.size(diameter.dp).clip(CircleShape))
+}
+
+@Composable
+internal fun RichCard(
+    film: Film, focused: Boolean, lib: Library, modifier: Modifier,
+    compact: Boolean = false, overlay: Boolean = false
+) {
+    val channel = film.kind == Kind.CHANNEL
+    val playlist = film.kind == Kind.PLAYLIST
+    val length = lib.duration(film)
+    val pos = lib.start(film)
+    val date = if (film.live || film.kind != Kind.VIDEO) "" else ageOf(film).ifEmpty { film.publishedText }
+    Column(modifier.highlight(focused)) {
+        Box(Modifier.fillMaxWidth().heightIn(max=if(compact) 159.dp else 156.dp).aspectRatio(16f/9)
+            .clip(Corner).then(if(focused) Modifier.border(3.dp,White,Corner) else Modifier)) {
+            if (channel) {
+                Box(Modifier.fillMaxSize().background(coverGradient),contentAlignment=Alignment.Center) {
+                    Avatar(film,86)
+                }
+            } else Poster(film,Modifier.matchParentSize())
+            val badge = when {
+                film.live -> "Эфир"
+                playlist -> "Плейлист"
+                channel -> "Канал"
+                length > 0 -> stamp(length)
+                else -> ""
+            }
+            if(badge.isNotEmpty()) Label(badge,12,White,true,modifier=Modifier
+                .align(if(channel) Alignment.TopStart else Alignment.BottomEnd).padding(9.dp)
+                .background(if(film.live) Red else Base.copy(.9f),RoundedCornerShape(5.dp))
+                .padding(horizontal=6.dp,vertical=3.dp))
+            if(pos > 0 && length > 0) Meter(pos.toFloat()/length,
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(.94f).padding(bottom=4.dp).height(3.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(!channel && film.author.isNotBlank()) Avatar(film, if(overlay) 25 else 30)
+            Column(Modifier.weight(1f)) {
+                Label(film.title,if(overlay) 14 else 15, White, true, 2)
+                if(!channel) Row(Modifier.fillMaxWidth().padding(top=3.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(film.author.isNotBlank()) Label(film.author,13,if(focused) White else Muted,
+                        modifier=Modifier.weight(1f,fill=false))
+                    if(date.isNotBlank() && film.author.isNotBlank()) Label("·",12,Muted)
+                    if(date.isNotBlank()) Label(date,12,Muted,modifier=Modifier.widthIn(max=if(overlay) 84.dp else 112.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

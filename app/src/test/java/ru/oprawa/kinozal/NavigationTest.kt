@@ -4,12 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationTest {
-    @Test fun upLeavesOnlyTheFirstRowOfThePlaybackGuide() {
-        assertNull(moveInGuide(0, Remote.UP, 4, true))
-        assertEquals(0, moveInGuide(1, Remote.UP, 4, true))
-        assertEquals(0, moveInGuide(0, Remote.UP, 4, false))
-        assertEquals(1, moveInGuide(0, Remote.DOWN, 4, true))
-        assertNull(moveInGuide(0, Remote.UP, 1, true))
+    @Test fun playbackSuggestionsLeaveFirstRowAndRetainColumn() {
+        assertNull(moveInSuggestions(0,Remote.UP,7))
+        assertNull(moveInSuggestions(3,Remote.UP,7))
+        assertEquals(2,moveInSuggestions(6,Remote.UP,7))
+        assertEquals(4,moveInSuggestions(3,Remote.RIGHT,7))
+        assertEquals(6,moveInSuggestions(3,Remote.DOWN,7))
+        assertNull(moveInSuggestions(0,Remote.BACK,0))
+        assertNull(moveInSuggestions(0,Remote.UP,0))
+        assertEquals(listOf(google),forPlayback(beast,listOf(beast,google,nasa.channel()!!,lofi.copy(short=true),google)))
     }
     @Test fun changingRowsPreservesColumn() {
         assertEquals(3,nextIndex(1,Remote.DOWN,7,2))

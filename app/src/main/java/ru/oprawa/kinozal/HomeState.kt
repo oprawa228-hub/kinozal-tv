@@ -2,7 +2,7 @@ package ru.oprawa.kinozal
 
 import androidx.compose.runtime.*
 
-enum class Area { HERO, MORE, WALL, MENU, LIST, GRID, SEARCH, SETTINGS, EDIT_PINS, EDIT_SECTIONS, FIND, WITHIN, GUIDE, ACCOUNT }
+enum class Area { HERO, MORE, WALL, MENU, LIST, GRID, SEARCH, SETTINGS, EDIT_PINS, EDIT_SECTIONS, FIND, WITHIN, ACCOUNT }
 enum class Page(val title: String) {
     SEARCH("Поиск"), HOME("Главная"), SUBS("Подписки"), LIBRARY("Библиотека"), SHORTS("Shorts"),
     TEST(if (BuildConfig.DEBUG) "Проверка плеера" else ""), SETTINGS("Настройки"), COLLECTION("Канал"), ACCOUNT("Аккаунт YouTube")
@@ -83,7 +83,6 @@ class HomeState(val lib: Library) {
     var find by mutableStateOf(SearchState())
     var fromSettings by mutableStateOf(false)
     var pinIndex by mutableIntStateOf(0)
-    var guideSource by mutableStateOf(Area.WALL)
     var popup by mutableStateOf<Popup?>(null)
     var message by mutableStateOf("")
     var online by mutableStateOf(lib.list("feed.v3"))
@@ -100,7 +99,7 @@ class HomeState(val lib: Library) {
             pins, subscriptions, lib.list("excluded").map { it.id }.toSet(), lib.list("hidden").map { it.key }.toSet(),
             featuredFilm.key)
         val locked = area == Area.WALL || (area == Area.MENU && origin == Area.WALL) ||
-            area == Area.GUIDE || popup != null
+            popup != null
         slate = mergeRecommendations(slate, ranked, locked)
     }
     fun reason(f: Film): String = when {
@@ -113,8 +112,12 @@ class HomeState(val lib: Library) {
     var busy by mutableStateOf(false)
     var failure by mutableStateOf(false)
     var retry by mutableIntStateOf(0)
-    var guideKey by mutableStateOf<String?>(null)
-    var channelRetry by mutableIntStateOf(0)
+    var channelsFailed by mutableStateOf(false)
+    var channelsLoading by mutableStateOf(false)
+    internal var identity by mutableStateOf<AccountIdentity?>(null)
+    var identityLoading by mutableStateOf(false)
+    val metadata = mutableStateMapOf<String,Film>()
+    fun detailed(item: Film) = metadata[item.key] ?: item
     var feedFailed by mutableStateOf(false)
     val fetched = mutableStateMapOf<String,List<Film>>()
     val selections = mutableStateMapOf<String,Selection>()
@@ -131,7 +134,9 @@ class HomeState(val lib: Library) {
     }
     fun muted(f: Film) = lib.has("hidden",f) || lib.list("excluded").any { it.id == f.channelId }
     init { rank() }
-    fun picks(): List<Film> = if(connected) online.filter { !it.short && it.key != featuredFilm.key } else slate.map { it.video }.filterNot { muted(it) || it.key == featuredFilm.key }
+    var discovery by mutableStateOf(emptyList<Film>())
+    fun picks(): List<Film> = withDiscovery(homeRows(),discovery)
+    fun homeRows(): List<Film> = if(connected) online.filter { !it.short && it.key != featuredFilm.key } else slate.map { it.video }.filterNot { muted(it) || it.key == featuredFilm.key }
     fun grid(): List<Film> = when(page) {
         Page.LIBRARY -> if(connected) fetched[group].orEmpty() else lib.list(group)
         Page.SUBS, Page.COLLECTION -> fetched[group].orEmpty().let { if(inChannel && oldest) it.asReversed() else it }
@@ -173,14 +178,12 @@ class HomeState(val lib: Library) {
         find = SearchState()
         area = Area.FIND
     }
-    fun guide() { guideKey = null; guideSource = area; area = Area.GUIDE }
     fun enterMenu() {
         val chosen = menu.getOrNull(cursor)
         if(chosen == null) {
             val pinned = pins.getOrNull(cursor - menu.size)
             when {
                 pinned != null -> openCollection(pinned)
-                cursor == menu.size + pins.size -> account()
                 else -> area = Area.SETTINGS
             }
             return
@@ -190,7 +193,7 @@ class HomeState(val lib: Library) {
             account()
             return
         }
-        if(connected && chosen == Page.SUBS && page == Page.SUBS) channelRetry++
+        if(connected && chosen == Page.SUBS && page == Page.SUBS) retry++
         page = chosen
         when(chosen) {
             Page.SEARCH -> { search = SearchState(); area = Area.SEARCH }
@@ -202,20 +205,20 @@ class HomeState(val lib: Library) {
     fun handle(key: Remote, exit: () -> Unit, play: (Film) -> Unit) {
         val items = grid()
         val at = index(items)
-        val current = items.getOrNull(at)
+        val current = items.getOrNull(at)?.let(::detailed)
         when(area) {
             Area.MENU -> when(key) {
                 Remote.UP -> cursor = (cursor-1).coerceAtLeast(0)
-                Remote.DOWN -> cursor = (cursor+1).coerceAtMost(menu.size + pins.size + 1)
+                Remote.DOWN -> cursor = (cursor+1).coerceAtMost(menu.size + pins.size)
                 Remote.RIGHT,Remote.OK -> enterMenu()
                 Remote.BACK -> if(page == Page.HOME) area = origin else home()
                 else -> Unit
             }
             Area.HERO,Area.MORE -> when(key) {
                 Remote.LEFT  -> if(area == Area.MORE) area = Area.HERO else showMenu()
-                Remote.RIGHT -> if(!hasHero) showMenu() else if(area == Area.HERO) area = Area.MORE else guide()
+                Remote.RIGHT -> if(!hasHero) showMenu() else if(area == Area.HERO) area = Area.MORE
                 Remote.DOWN -> if(items.isNotEmpty()) area = Area.WALL
-                Remote.OK, Remote.HOLD -> if(!hasHero && connected && !busy) retry++ else if(!hasHero) showMenu() else if(key == Remote.HOLD || area == Area.MORE) popup = Popup(featuredFilm) else play(featuredFilm)
+                Remote.OK, Remote.HOLD -> if(!hasHero && connected && !busy) retry++ else if(!hasHero) showMenu() else if(key == Remote.HOLD || area == Area.MORE) popup = Popup(detailed(featuredFilm)) else play(detailed(featuredFilm))
                 Remote.BACK -> if(area == Area.MORE) area = Area.HERO else exit()
                 else -> Unit
             }
@@ -241,6 +244,7 @@ class HomeState(val lib: Library) {
                         message = if(lib.isPinned(it.id)) "Канал закреплён" else "Канал откреплён"
                     }
                     Remote.OK,Remote.RIGHT -> when {
+                        sub && connected && channel == "" && !busy && (items.isEmpty() || (channelsFailed && key == Remote.OK)) -> retry++
                         sub && loginRow -> account()
                         add -> findPin(false)
                         sub && channel == MORE_ROW -> if(!busy) { nextBatch = loadedOwners; retry++ }
@@ -270,7 +274,6 @@ class HomeState(val lib: Library) {
                 when {
                     key == Remote.BACK -> area = when { wall -> Area.HERO; wide -> { showMenu(); Area.MENU }; else -> Area.LIST }
                     key == Remote.LEFT && at%columns == 0 -> if(wall || wide) showMenu() else area = Area.LIST
-                    wall && key == Remote.RIGHT && (at%3 == 2 || at == items.lastIndex) -> guide()
                     wall && key == Remote.UP && at<3 -> area = Area.HERO
                     key == Remote.HOLD && current != null -> popup = Popup(current)
                     key == Remote.OK && current != null -> play(current)

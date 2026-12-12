@@ -81,8 +81,9 @@ class AccountBrowseTest {
         val root = tv(box("sectionListRenderer",section))
         val first = read(AccountFeed.HOME, root)
         assertNull(first.next)
-        assertEquals(listOf(google.id,beast.id,nasa.id),first.items.map { it.id })
-        assertTrue(first.items.last().live)
+        assertEquals(listOf(google.id,beast.id,nasa.id,nasa.channelId),first.items.map { it.id })
+        assertTrue(first.items[2].live)
+        assertEquals(Kind.CHANNEL,first.items.last().kind)
         assertTrue(first.items.first().short)
         assertEquals(google.id,read(AccountFeed.SHORTS,root).items.single().id)
         section.put("continuations",JSONArray().put(box("nextContinuationData",box("continuation","next-page"))))
@@ -242,5 +243,154 @@ class AccountBrowseTest {
         assertThrows(IOException::class.java) { read(AccountFeed.CHANNELS,tv(row)) }
         val more = box("continuationContents",box("horizontalListContinuation",cards))
         assertEquals(nasa.channelId,read(AccountFeed.CHANNELS,more,"next-items").items.single().id)
+    }
+
+    private fun tab(id: String, title: String, body: JSONObject? = null, active: Boolean = false) =
+        box("tabRenderer",box("endpoint",browse(id)).put("title",title).put("selected",active).put("content",body))
+
+    private fun channels(root: JSONObject) = runBlocking { extractSubscriptionChannels(root) }
+
+    @Test fun subscriptionsReadSelectedSurfaceAndMenuSeparately() {
+        val video = tile(google.id,"VIDEO","Из подписок")
+        val more = box("continuationItemRenderer",box("continuationEndpoint",box("continuationCommand",box("token","more"))))
+        val content = box("tvSurfaceContentRenderer",box("content",grid(video,more)))
+        val foreign = grid(tile(lofi.id,"VIDEO","Канал"),tile(lofi.channelId,"CHANNEL","Другая рекомендация"))
+        val nav = list("tabs",tab("FEsubscriptions","Все",content,true),
+            tab(nasa.channelId,"NASA",foreign),tab(beast.channelId,"Канал"),tab(nasa.channelId,"Дубль"),
+            tab("FEwhat_to_watch","Главная",foreign),tab("UCinvalid","Сломано"))
+        val root = box("contents",box("tvBrowseRenderer",box("content",box("tvSecondaryNavRenderer",nav))))
+        val page = read(AccountFeed.SUBSCRIPTIONS,root)
+        assertEquals(google.id,page.items.single().id)
+        assertEquals("more",page.next)
+        assertEquals(listOf(nasa.channelId,beast.channelId),channels(root).map { it.id })
+        assertEquals("NASA",channels(root).first().title)
+        assertTrue(channels(root).all { it.kind == Kind.CHANNEL && it.channelId == it.id })
+    }
+
+    @Test fun menuIgnoresPromosBylinesOtherFeedsAndUnsubscribedChannels() {
+        fun item(id: String, name: String, subscribed: Boolean) = box("tvSecondaryNavItemRenderer",
+            box("onSelectCommand",browse(id)).put("title",text(name)).put("subscribed",subscribed))
+        val section = box("tvSecondaryNavSectionRenderer",list("items",item(nasa.channelId,"NASA",true),
+            item(beast.channelId,"Исключить",false),item("FEchannels","Все",true)))
+        val promo = box("tvSecondaryNavSectionRenderer",list("items",item(beast.channelId,"Не подписка",true))
+            .put("title",text("Рекомендуемые каналы")))
+        val entries = box("menuRenderer",list("sections",section,promo))
+        val guide = box("tvSecondaryNavRenderer",box("menu",entries).put("content",
+            grid(tile(lofi.channelId,"CHANNEL","Вне меню"),tile(lofi.id,"VIDEO","Ролик"))))
+        val root = tv(guide)
+        assertEquals(nasa.channelId,channels(root).single().id)
+        assertEquals(lofi.id,read(AccountFeed.SUBSCRIPTIONS,root).items.single().id)
+        assertTrue(channels(tv(grid(tile(lofi.channelId,"CHANNEL","Вне меню")))).isEmpty())
+        val other = box("tvSecondaryNavRenderer",list("tabs",tab("FEwhat_to_watch","Главная",
+            grid(tile(lofi.id,"VIDEO","Чужая лента")),true)))
+        assertThrows(IOException::class.java) { read(AccountFeed.SUBSCRIPTIONS,tv(other)) }
+    }
+
+    @Test fun genericTvPromoRequiresLoginAndNeverBecomesSubscriptions() {
+        val button = box("buttonRenderer",box("navigationEndpoint",box("signInEndpoint",JSONObject())))
+        val root = tv(box("genericPromoRenderer",box("actionButton",button)))
+        assertThrows(AccountSignInRequired::class.java) { read(AccountFeed.SUBSCRIPTIONS,root) }
+        assertThrows(AccountSignInRequired::class.java) { channels(root) }
+        assertThrows(AccountSignInRequired::class.java) {
+            channels(tv(grid()).put("responseContext",box("mainAppWebResponseContext",box("loggedOut",true))))
+        }
+    }
+
+    @Test fun directSurfaceTabsAndNestedRailEntriesUseTypedChannelIds() {
+        val main = tab("FEsubscriptions","Все",grid(tile(google.id,"VIDEO","Из ленты")),true)
+        val keyed = tab("FEsubscriptions","NASA").also {
+            it.getJSONObject("tabRenderer").put("tabIdentifier",nasa.channelId)
+        }
+        val conflict = tab(beast.channelId,"Другое").also {
+            it.getJSONObject("tabRenderer").put("channelId",lofi.channelId)
+        }
+        val item = box("tvSecondaryNavMenuItemRenderer",box("navigationEndpoint",browse(games.channelId))
+            .put("text",text("StopGame")))
+        val tabs = list("tabs",main,keyed,conflict).put("menu",list("items",item))
+        val root = box("contents",box("tvSurfaceContentRenderer",tabs))
+        assertEquals(google.id,read(AccountFeed.SUBSCRIPTIONS,root).items.single().id)
+        assertEquals(setOf(games.channelId,nasa.channelId),channels(root).map { it.id }.toSet())
+    }
+
+    @Test fun selectedTabCanPointToItsInitialContinuationOnly() {
+        val command = box("continuationCommand",box("token","first"))
+        val tab = box("tabRenderer",box("selected",true).put("endpoint",command))
+        val root = tv(box("tvSecondaryNavRenderer",list("tabs",tab)))
+        assertEquals(AccountPage(emptyList(),"first"),read(AccountFeed.SUBSCRIPTIONS,root))
+        assertThrows(IOException::class.java) {
+            read(AccountFeed.SUBSCRIPTIONS,tv(box("shelfRenderer",box("title","Рекомендуем")
+                .put("content",grid(tile(nasa.id,"VIDEO","Другое"))))))
+        }
+    }
+
+    @Test fun channelCarouselScopeAndOuterContinuationArePreserved() {
+        val rowNext = box("continuationItemRenderer",box("continuationEndpoint",
+            box("continuationCommand",box("token","only-this-row"))))
+        val row = box("horizontalListRenderer",list("items",tile(nasa.id,"VIDEO","Видео"),rowNext))
+        val rows = list("contents",row,row)
+        assertEquals("only-this-row",read(AccountFeed.SUBSCRIPTIONS,tv(row)).next)
+        assertNull(read(AccountFeed.SUBSCRIPTIONS,tv(box("sectionListRenderer",rows))).next)
+        rows.put("continuations", JSONArray().put(box("nextContinuationData",box("continuation","outer"))))
+        assertEquals("outer",read(AccountFeed.SUBSCRIPTIONS,tv(box("sectionListRenderer",rows))).next)
+        assertNull(read(AccountFeed.HOME,tv(row)).next)
+    }
+
+    @Test fun mixedHomeRetainsRealRecommendationsInOrderEvenIfNotSubscribed() {
+        val id = "PLBCF2DAC6FFB574DE"
+        val channel = box("channelRenderer",box("channelId",nasa.channelId).put("title",text("NASA")).put("subscribed",false))
+        val playlist = tile(id,"PLAYLIST","Подборка")
+        playlist.getJSONObject("tileRenderer").put("onSelectCommand",browse("VL$id"))
+        val watch = tile(beast.id,"VIDEO","Первый")
+        watch.getJSONObject("tileRenderer").put("channelId",lofi.channelId)
+            .put("onSelectCommand",box("watchEndpoint",box("videoId",beast.id).put("playlistId",id)))
+        val root = tv(grid(watch,channel,playlist,watch,tile(nasa.id,"VIDEO","Второй"),channel))
+        val items = read(AccountFeed.HOME,root).items
+        assertEquals(listOf(beast.id,nasa.channelId,id,nasa.id),items.map { it.id })
+        assertEquals(listOf(Kind.VIDEO,Kind.CHANNEL,Kind.PLAYLIST,Kind.VIDEO),items.map { it.kind })
+        assertEquals(listOf(beast.id,nasa.id),read(AccountFeed.SUBSCRIPTIONS,root).items.map { it.id })
+        assertThrows(IOException::class.java) { read(AccountFeed.CHANNELS,root) }
+    }
+
+    @Test fun tvBylineIsNotConfusedWithDateViewsOrNonTextBadges() {
+        fun line(vararg values: String) = box("lineRenderer",list("items",
+            *values.map { box("lineItemRenderer",box("text",text(it))) }.toTypedArray()))
+        fun card(id: String, vararg lines: JSONObject) = tile(id,"VIDEO","Заголовок").also {
+            it.getJSONObject("tileRenderer").getJSONObject("metadata").getJSONObject("tileMetadataRenderer")
+                .put("lines",JSONArray(lines.toList()))
+        }
+        val root = tv(grid(card(beast.id,line("Автор"),line("","763 тыс. просмотров","•","2 месяца назад")),
+            card(nasa.id,line("1.2M views • 5 days ago")),card(lofi.id,line("Вчера"))))
+        val items = read(AccountFeed.SUBSCRIPTIONS,root).items
+        assertEquals(listOf("Автор","",""),items.map { it.author })
+        assertEquals(listOf("2 месяца назад","5 days ago","Вчера"),items.map { it.publishedText })
+    }
+
+    @Test fun webAttributionUsesAvatarInsteadOfVideoThumbnail() {
+        val avatar = "https://yt3.ggpht.com/avatar"
+        val image = list("thumbnails",box("url",avatar).put("width",88),box("url","https://invalid.test/x").put("width",256))
+        val link = box("channelThumbnailWithLinkRenderer",box("thumbnail",image).put("navigationEndpoint",browse(nasa.channelId)))
+        val video = box("videoRenderer",box("videoId",nasa.id).put("title",text("Космос")).put("ownerText",text("NASA"))
+            .put("channelThumbnailSupportedRenderers",link).put("publishedTimeText",text("вчера")))
+        val film = read(AccountFeed.HISTORY,web(grid(video))).items.single()
+        assertEquals(nasa.channelId,film.channelId)
+        assertEquals(avatar,film.authorThumb)
+        assertEquals("вчера",film.publishedText)
+        assertNotEquals(film.authorThumb,film.thumb)
+    }
+
+    @Test fun webLockupCanUseAvatarAndDateWithoutClassicFields() {
+        val src = "https://yt3.googleusercontent.com/author"
+        val image = box("avatarViewModel",box("image",list("sources",box("url",src))))
+        val avatar = box("decoratedAvatarViewModel",box("avatar",image))
+        val rows = list("metadataRows",list("metadataParts",box("text",box("content","NASA"))),
+            list("metadataParts",box("text",box("content","400 views")),box("text",box("content","4 hours ago"))))
+        val metadata = box("title",box("content","Космос")).put("image",avatar)
+            .put("metadata",box("contentMetadataViewModel",rows))
+        val modern = box("lockupViewModel",box("contentId",nasa.id).put("contentType","LOCKUP_CONTENT_TYPE_VIDEO")
+            .put("metadata",box("lockupMetadataViewModel",metadata)))
+        val film = read(AccountFeed.HOME,web(grid(modern))).items.single()
+        assertEquals("NASA",film.author)
+        assertEquals(src,film.authorThumb)
+        assertEquals("4 hours ago",film.publishedText)
     }
 }

@@ -107,11 +107,22 @@ private fun Feeds(h: HomeState) {
 @Composable
 internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, changed:(Boolean)->Unit, play: (Film) -> Unit) {
     val host = checkNotNull(androidx.activity.compose.LocalActivity.current)
+    val needsIdentity = h.connected && (h.area == Area.SETTINGS || h.area == Area.ACCOUNT)
+    LaunchedEffect(h,needsIdentity) {
+        if(needsIdentity && h.identity == null) {
+            h.identityLoading = true
+            try { h.identity = tv.identity() }
+            catch(e: CancellationException) { throw e }
+            catch(_: Exception) { /* Session actions remain available when the name is unavailable. */ }
+            finally { h.identityLoading = false }
+        }
+    }
     if(h.area == Area.ACCOUNT) {
-        AccountScreen(h.connected, tv::login, tv::logout, changed) { h.area = h.beforeAccount }
+        AccountScreen(h.connected, tv::login, tv::logout, changed, h.identity) { h.area = h.beforeAccount }
         return
     }
     if(h.connected) PersonalFeeds(h,tv) else Feeds(h)
+    if(h.page == Page.HOME) HomeDiscovery(h)
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
     val fromSettings = h.area in listOf(Area.SETTINGS,Area.EDIT_PINS,Area.EDIT_SECTIONS) || h.area==Area.FIND && h.fromSettings
     Box(Modifier.fillMaxSize().background(Base)) {
@@ -119,10 +130,10 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             Box(if (h.area == Area.SETTINGS) Modifier else Modifier.clearAndSetSemantics {}) {
                 Settings(lib,{ h.area = Area.EDIT_PINS },changeProfile,{
                     h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
-                    h.cursor = h.menu.size + h.pins.size + 1
+                    h.cursor = h.menu.size + h.pins.size
                     if(h.page != Page.COLLECTION && h.page !in h.menu) h.home()
                     h.area = Area.MENU
-                },{ h.area = Area.EDIT_SECTIONS },h::account)
+                },{ h.area = Area.EDIT_SECTIONS },h::account,h.identity,h.identityLoading)
             }
             if(h.area in listOf(Area.EDIT_PINS,Area.EDIT_SECTIONS)) {
                 Editor(h,h.area == Area.EDIT_SECTIONS) { h.area = Area.SETTINGS }
@@ -170,7 +181,6 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                 }
                 if(split && !expanded) ListPane(h)
             }
-            if(h.area == Area.GUIDE) Guide(h,null,{ h.area = h.guideSource },play)
             if(h.popup != null) ContextMenu(h,play)
             if(h.message.isNotEmpty()) {
                 Label(h.message,15,White,true,modifier=Modifier.align(Alignment.TopCenter).padding(top=14.dp)
@@ -200,11 +210,11 @@ private fun Hero(h:HomeState, narrow:Boolean) {
         }
         return
     }
-    val f = h.featuredFilm
+    val f = CardDetails(h,h.featuredFilm)
     val duration = h.lib.duration(f)
     val pos = h.lib.start(f)
     val resume = pos > 0 && duration > pos
-    val heroHeight = if(narrow) 252 else 280
+    val heroHeight = if(narrow) 229 else 257
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(348.dp)) {
             Poster(f,Modifier.matchParentSize(),true)
@@ -239,7 +249,7 @@ private fun Hero(h:HomeState, narrow:Boolean) {
                     }
                 }
             }
-            Heading("Для вас",true)
+            Heading("Для вас",false)
             Spacer(Modifier.height(9.dp))
             CardRow(h,h.picks().take(if(narrow) 2 else 3),if(narrow) 2 else 3,-1)
         }
@@ -247,10 +257,10 @@ private fun Hero(h:HomeState, narrow:Boolean) {
 }
 
 @Composable
-private fun Heading(title:String, guide:Boolean) {
+private fun Heading(title:String, clock:Boolean) {
     Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
         Label(title,23,White,true,modifier=Modifier.weight(1f))
-        if(guide) Label("Телегид",14,White,true,modifier=Modifier.background(Panel,CircleShape).padding(horizontal=13.dp,vertical=6.dp))
+        if(clock) WatchClock()
     }
 }
 
@@ -259,7 +269,7 @@ private fun CardRow(h:HomeState, data:List<Film>, count:Int, focus:Int) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
         repeat(count) { i ->
             val film = data.getOrNull(i)
-            if(film != null) key(film.key) { VideoCard(film,focus == i,h.lib,Modifier.weight(1f),count==2) }
+            if(film != null) key(film) { RichCard(CardDetails(h,film), focus == i,h.lib,Modifier.weight(1f),count==2) }
             else Spacer(Modifier.weight(1f))
         }
     }
@@ -271,9 +281,9 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
     val index = h.index(items)
     val active = h.area in listOf(Area.WALL,Area.GRID)
     val first = ((index/columns)-1).coerceAtLeast(0)*columns
-    Column(Modifier.fillMaxSize().background(Base).padding(start=25.dp,top=23.dp,end=30.dp)) {
-        Heading(title,h.page == Page.HOME)
-        Spacer(Modifier.height(14.dp))
+    Column(Modifier.fillMaxSize().background(Base).padding(start=25.dp,top=15.dp,end=30.dp)) {
+        Heading(title,h.page == Page.HOME && h.lib.flag("clock"))
+        Spacer(Modifier.height(10.dp))
         if(items.isEmpty()) {
             val text = when {
                 h.busy -> "Получаем видео…"
@@ -292,7 +302,7 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
             val at = first + row*columns
             if(at < items.size) {
                 CardRow(h,items.drop(at).take(columns),columns,if(active) index-at else -1)
-                Spacer(Modifier.height(if(columns == 2) 17.dp else 25.dp))
+                Spacer(Modifier.height(if(columns == 2) 12.dp else 16.dp))
             }
         }
     }

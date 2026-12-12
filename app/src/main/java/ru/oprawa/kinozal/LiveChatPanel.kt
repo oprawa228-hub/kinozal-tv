@@ -116,7 +116,7 @@ internal class ChatPanelState(private val library: Library) {
             Option(when (item) {
                 LiveCommand.TOGGLE -> if (enabled) "Скрыть чат" else "Показать чат"
                 LiveCommand.DETAILS -> "Описание"
-                LiveCommand.GUIDE -> "Телегид"
+                LiveCommand.GUIDE -> "Ещё видео"
                 LiveCommand.RETRY -> "Повторить подключение"
             }, index == focus)
         }

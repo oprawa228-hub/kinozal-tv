@@ -61,7 +61,7 @@ internal enum class SearchFocus {
 }
 
 // Identity matters even for two identical queries separated by another one.
-internal class SearchRequest(val query: String, val delayed: Boolean) {
+internal class SearchRequest(val query: String, val delayed: Boolean, val fromAccount: Boolean = false) {
     var started = false
 }
 
@@ -83,6 +83,7 @@ class SearchState {
 
     private var selectOnArrival = false
     private var confirmedQuery = false
+    private var fromAccount = false
 
     internal fun hideHistory() {
         recent = 0
@@ -95,8 +96,8 @@ class SearchState {
 
     internal fun intoList(localHistory: Boolean, hasRecent: Boolean) {
         focus = when {
-            text.isBlank() && !localHistory -> focus
             text.isBlank() && hasRecent -> SearchFocus.QUERY
+            text.isBlank() && !localHistory -> focus
             text.isBlank() -> SearchFocus.SAVE
             failed -> SearchFocus.RETRY
             results.isNotEmpty() -> SearchFocus.RESULT
@@ -104,9 +105,15 @@ class SearchState {
         }
     }
 
-    internal fun change(value: String, confirmed: Boolean, expanded: Boolean = false) {
+    internal fun nextRecent(lastIndex: Int, localHistory: Boolean) {
+        if (recent < lastIndex) recent++
+        else if (localHistory) focus = if (focus == SearchFocus.REMOVE) SearchFocus.CLEAR else SearchFocus.SAVE
+    }
+
+    internal fun change(value: String, confirmed: Boolean, expanded: Boolean = false, accountSearch: Boolean = false) {
         val query = value.trim()
         val same = text.trim() == query
+        if (!same || accountSearch) fromAccount = accountSearch
         text = if (confirmed) query else value
         focus = SearchFocus.FIELD
         selectOnArrival = confirmed && query.isNotEmpty()
@@ -114,12 +121,12 @@ class SearchState {
         if (same && !failed && !expandPreview) {
             val current = pending
             if (confirmed && current?.delayed == true && !current.started) {
-                pending = SearchRequest(query, false)
+                pending = SearchRequest(query, false, fromAccount)
             } else if (confirmed && results.isNotEmpty()) focus = SearchFocus.RESULT
             return
         }
         confirmedQuery = confirmed
-        pending = if (query.isEmpty()) null else SearchRequest(query, !confirmed)
+        pending = if (query.isEmpty()) null else SearchRequest(query, !confirmed, fromAccount)
         failed = false
         groups = emptyMap()
         category = 0

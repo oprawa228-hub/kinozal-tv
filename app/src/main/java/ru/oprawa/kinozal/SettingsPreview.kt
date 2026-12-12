@@ -43,7 +43,7 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
 }
 
 @Composable
-internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
+internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, identity: AccountIdentity?, identityLoading: Boolean) {
     val profile = if (library.signedIn) "" else profiles[library.profile]
     // Guest covers, subscriptions and watched positions do not describe an online account.
     val guestPreview = !library.signedIn && item != ACCOUNT
@@ -79,12 +79,24 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
             Box(Modifier.fillMaxSize().background(previewShade))
             when (item) {
                 ACCOUNT -> {
-                    Image(painterResource(R.drawable.mark), null,
-                        Modifier.align(Alignment.TopStart).padding(24.dp).size(48.dp))
+                    Box(Modifier.align(Alignment.TopStart).padding(24.dp)) {
+                        if(identity != null) Avatar(Film("me",identity.name,identity.name,kind=Kind.CHANNEL,thumb=identity.avatar),72)
+                        else Image(painterResource(R.drawable.mark), null, Modifier.size(48.dp))
+                    }
                     Column(Modifier.align(Alignment.BottomStart).padding(24.dp)) {
-                        Label(if (library.signedIn) "YouTube подключён" else "Вход с телефона", 27, bold = true)
+                        val heading = when {
+                            !library.signedIn -> "Вход с телефона"
+                            identity != null -> identity.name.ifBlank { identity.handle }
+                            identityLoading -> "Загружаем профиль…"
+                            else -> "Имя пока недоступно"
+                        }
+                        Label(heading, 27, bold = true, lines=2)
                         Spacer(Modifier.height(6.dp))
-                        Label("Персональные ленты YouTube и подписки", 16, lines = 2)
+                        Label(when {
+                            !library.signedIn -> "Рекомендации и подписки YouTube"
+                            identity != null && identity.handle.isNotBlank() && identity.handle != heading -> identity.handle
+                            else -> "Аккаунт YouTube"
+                        }, 16, lines = 2)
                     }
                 }
                 CLOCK, RESUME, RECORD -> {
@@ -180,9 +192,9 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
         Spacer(Modifier.height(7.dp))
         val note = when (item) {
             ACCOUNT -> if (library.signedIn)
-                "Кинозал получает ленты и подписки из YouTube без ручного импорта. При отключении аккаунта ключ сеанса удаляется с телевизора."
-            else "Подтвердите вход на телефоне, чтобы получать ленты и подписки YouTube без ручного импорта. Не вводите пароль в Кинозале."
-            CLOCK -> "Дата и время в правом верхнем углу главной."
+                "Нажмите ОК, чтобы управлять подключением на этом телевизоре."
+            else "Нажмите ОК и подтвердите вход на телефоне."
+            CLOCK -> "Дата и время на главной и в разделе «Для вас»."
             MOTION -> "Плавное раскрытие бокового меню."
             SECTIONS -> "Порядок разделов и их видимость в боковом меню."
             PINS -> "Быстрый доступ к каналам в меню. Подписки сохраняются отдельно."

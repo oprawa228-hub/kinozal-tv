@@ -50,7 +50,8 @@ private val soft = Color(0xFFB7BBC0)
 internal fun SearchView(
     state: SearchState, library: Library, pinMode: Boolean, editing: Boolean,
     notice: String?, recent: List<String>, saving: Boolean, hasHistory: Boolean,
-    change: (String) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit, channelName: String? = null
+    change: (String) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit, channelName: String? = null,
+    accountSearches: Boolean = false, loadingSearches: Boolean = false
 ) {
     val focus = state.focus
     Column(Modifier.fillMaxSize().background(ink).padding(horizontal = 24.dp, vertical = 23.dp)) {
@@ -82,8 +83,12 @@ internal fun SearchView(
         }
         Spacer(Modifier.height(22.dp))
         when {
-            state.text.isBlank() -> if (!library.signedIn) {
-                History(state, recent, saving, hasHistory, profiles[library.profile])
+            state.text.isBlank() -> when {
+                !library.signedIn -> History(state, recent, saving, hasHistory, profiles[library.profile])
+                accountSearches && recent.isNotEmpty() -> History(state, recent, false, false, null)
+                accountSearches -> Text(if (loadingSearches) "Получаем недавние запросы YouTube…"
+                    else "YouTube не передал недавние запросы", color = soft, fontSize = 17.sp)
+                else -> Unit
             }
             state.pending != null -> Text("Ищем…", color = soft, fontSize = 17.sp)
             state.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -193,10 +198,11 @@ private fun SearchChip(label: String, active: Boolean, selected: Boolean = false
 }
 
 @Composable
-private fun History(state: SearchState, recent: List<String>, saving: Boolean, hasHistory: Boolean, profile: String) {
+private fun History(state: SearchState, recent: List<String>, saving: Boolean, hasHistory: Boolean, profile: String?) {
     val focus = state.focus
     if (recent.isNotEmpty()) {
-        Text("Недавние запросы", color = light, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (profile == null) "Недавние запросы YouTube" else "Недавние запросы",
+            color = light, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         val first = (state.recent - 4).coerceAtLeast(0)
         recent.drop(first).take(5).forEachIndexed { index, phrase ->
@@ -211,12 +217,15 @@ private fun History(state: SearchState, recent: List<String>, saving: Boolean, h
                     Text(phrase, Modifier.padding(start = 12.dp), color = tint,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
                 }
-                Spacer(Modifier.width(10.dp))
-                CloseButton("Удалить запрос", current && focus == REMOVE)
+                if (profile != null) {
+                    Spacer(Modifier.width(10.dp))
+                    CloseButton("Удалить запрос", current && focus == REMOVE)
+                }
             }
         }
         Spacer(Modifier.height(15.dp))
     }
+    if (profile == null) return
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SearchChip(if (saving) "Приостановить историю поиска" else "Сохранять историю поиска", focus == SAVE)
         if (hasHistory) SearchChip(if (focus == CONFIRM) "Удалить запросы профиля «$profile»?" else "Очистить историю",

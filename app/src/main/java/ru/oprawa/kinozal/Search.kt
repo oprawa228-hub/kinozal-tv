@@ -12,7 +12,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import ru.oprawa.kinozal.SearchFocus.*
 
@@ -34,6 +36,8 @@ fun Search(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val prefs = if (library.signedIn) null else library.prefs
+    val account = if (library.signedIn && channelPosts == null && !pinMode) LocalTvAccount.current else null
+    var accountQueries by remember(account) { mutableStateOf<List<String>?>(null) }
     var saving by remember { mutableStateOf(prefs?.getBoolean(SAVE_KEY, true) == true) }
     var history by remember { mutableStateOf(prefs?.getString(HISTORY_KEY, null)?.let(::readQueries).orEmpty()) }
     var editing by remember { mutableStateOf(false) }
@@ -55,10 +59,10 @@ fun Search(
         host.webKeys = false
     }
 
-    fun submit(input: String) {
+    fun submit(input: String, accountSearch: Boolean = false) {
         closeEditor()
         // A confirmed search expands the local, on-device suggestions with real feed data.
-        state.change(input, confirmed = true, expanded = true)
+        state.change(input, confirmed = true, expanded = true, accountSearch = accountSearch)
         store(rememberQuery(history, input, saving))
     }
 
@@ -70,7 +74,7 @@ fun Search(
             } catch (_: RuntimeException) { null }
             val result = voiceResult(answer.resultCode, phrases)
             notice = result.notice
-            result.query?.let(::submit)
+            result.query?.let { submit(it) }
         }
     }
 
@@ -98,6 +102,19 @@ fun Search(
         if (prefs == null) state.hideHistory()
         ChannelDirectory.prepare(host.resources)
     }
+    // Keep YouTube's response only for this search screen. A late response never moves focus.
+    LaunchedEffect(account, state.text.isBlank()) {
+        if (account == null || state.text.isNotBlank() || accountQueries != null) return@LaunchedEffect
+        val phrases = try {
+            withTimeoutOrNull(12_000) { account.recentSearches() }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        ensureActive()
+        accountQueries = phrases
+    }
     val request = state.pending
     LaunchedEffect(request) {
         if (request == null) return@LaunchedEffect
@@ -105,7 +122,8 @@ fun Search(
         ChannelDirectory.prepare(host.resources)
         request.started = true
         // Capture this profile's authorization once. Only a still-current request may report a fallback.
-        val access = library.access
+        // A replayed private phrase must not reach a third-party index, even on retry.
+        val access = if (request.fromAccount) ProviderAccess(wiki = false) else library.access
         var fallback: String? = null
         val matches = try {
             if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
@@ -121,8 +139,9 @@ fun Search(
         state.complete(request, pinMode, matches)
     }
 
-    val recent = if (saving) history else emptyList()
+    val recent = if (library.signedIn) accountQueries.orEmpty() else if (saving) history else emptyList()
     fun remove() {
+        if (prefs == null) return
         val at = state.recent
         store(history.filterIndexed { index, _ -> index != at })
         state.recent = minOf(at, history.lastIndex).coerceAtLeast(0)
@@ -140,7 +159,7 @@ fun Search(
                 host.webKeys = true
             }
             ERASE -> state.change("", confirmed = false)
-            QUERY -> if (long) remove() else recent.getOrNull(state.recent)?.let(::submit)
+            QUERY -> if (long) remove() else recent.getOrNull(state.recent)?.let { submit(it, account != null) }
             REMOVE -> remove()
             SAVE -> if (prefs != null && !library.signedIn) {
                 saving = !saving
@@ -172,9 +191,7 @@ fun Search(
             key == Remote.DOWN -> when (state.focus) {
                 MICROPHONE, FIELD, ERASE -> state.intoList(prefs != null, recent.isNotEmpty())
                 CATEGORY -> state.focus = RESULT
-                QUERY, REMOVE -> if (state.recent < recent.lastIndex) state.recent++ else {
-                    state.focus = if (state.focus == REMOVE) CLEAR else SAVE
-                }
+                QUERY, REMOVE -> state.nextRecent(recent.lastIndex, prefs != null)
                 else -> Unit
             }
             key == Remote.UP -> when (state.focus) {
@@ -198,7 +215,7 @@ fun Search(
             key == Remote.RIGHT -> when (state.focus) {
                 MICROPHONE -> state.focus = FIELD
                 FIELD -> if (state.text.isNotEmpty()) state.focus = ERASE
-                QUERY -> state.focus = REMOVE
+                QUERY -> if (prefs != null) state.focus = REMOVE
                 SAVE -> if (history.isNotEmpty()) state.focus = CLEAR
                 CATEGORY -> state.switchCategory(1)
                 else -> Unit
@@ -210,6 +227,7 @@ fun Search(
         state, library, pinMode, editing, notice, recent, saving, history.isNotEmpty(),
         change = { state.change(it, confirmed = false) },
         commit = { if (editing) submit(it) },
-        dismiss = ::closeEditor, channelName = channelName
+        dismiss = ::closeEditor, channelName = channelName,
+        accountSearches = account != null, loadingSearches = account != null && accountQueries == null
     )
 }

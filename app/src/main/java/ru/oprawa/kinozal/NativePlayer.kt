@@ -101,7 +101,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             }
         }
     }
-    RemoteHandler(pause = { visible = false; session.suspendPlayback() }) { key ->
+    PlayerRemoteHandler(session, pause = { visible = false; session.suspendPlayback() }) { key ->
         when {
             session.error != null && key == Remote.OK && reload != null -> reload()
             showChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
@@ -154,7 +154,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
 internal enum class NativePanel { HIDDEN, BAR, SEEK, CHOICES, INFO, CHAPTERS, DISCUSSION }
 
 internal class NativeSession(context: Context, val film: Film, private val library: Library,
-    tube: TubePlayback? = null) : Player.Listener {
+    tube: TubePlayback? = null) : Player.Listener, PlayerInput {
     // A late pause or release after sign-out must never write an account video to the guest library.
     private var accountPlayback = library.signedIn
     private val guest get() = !accountPlayback && !library.signedIn
@@ -494,6 +494,42 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         panel = NativePanel.SEEK
     }
 
+    override fun press(button: PlayerButton, heldMs: Long): Boolean {
+        if (disposed || error != null) return false
+        val gesture = playerGesture(button,panel,film.short,live,heldMs)
+        if (gesture == PlayerGesture.PASS || !player.isCurrentMediaItemSeekable || player.duration <= 0) return false
+        duration = player.duration
+        recordInput(button.name)
+        when (gesture) {
+            PlayerGesture.SCRUB -> {
+                if (panel != NativePanel.SEEK) seek()
+                val next = seekCursor(cursor,duration,button.direction,heldMs)
+                if (heldMs > 0 && next == cursor) return false
+                cursor = next
+                if (heldMs == 0L) reportGuest("Media3 seekPreview key=$button cursor=$cursor")
+            }
+            PlayerGesture.CHAPTER_FOCUS -> {
+                chapter = (chapter + button.direction).coerceIn(0,chapters.lastIndex.coerceAtLeast(0))
+            }
+            PlayerGesture.CHAPTER_SEEK, PlayerGesture.CHAPTER_PREVIEW -> {
+                val preview = gesture == PlayerGesture.CHAPTER_PREVIEW
+                val target = chapterTarget(chapters,if (preview) cursor else player.currentPosition,
+                    duration,button.direction)
+                when {
+                    target == null -> notifyUser(when {
+                        chapters.isEmpty() -> "У видео нет глав"
+                        button.direction < 0 -> "Первая глава"
+                        else -> "Последняя глава"
+                    })
+                    preview -> cursor = target
+                    else -> seekTo(target)
+                }
+            }
+            PlayerGesture.PASS -> return false
+        }
+        return true
+    }
+
     private fun seekTo(time: Long) {
         skip.dismiss()
         notice = null
@@ -533,12 +569,16 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         panel = NativePanel.BAR
     }
 
-    fun handle(key: Remote, close: () -> Unit, guide: () -> Unit) {
+    private fun recordInput(key: String) {
         lastInput = clockMs()
         if (firstInput == 0L) {
             firstInput = lastInput
             reportGuest("Media3 firstKey=$key elapsedMs=${lastInput - started}")
         }
+    }
+
+    fun handle(key: Remote, close: () -> Unit, guide: () -> Unit) {
+        recordInput(key.name)
         if (error != null) {
             if (key == Remote.BACK) close()
             if (key == Remote.OK) {

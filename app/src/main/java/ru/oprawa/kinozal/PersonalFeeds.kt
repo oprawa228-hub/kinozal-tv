@@ -2,6 +2,7 @@ package ru.oprawa.kinozal
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 internal fun personalShelf(key: String) = when(key) {
     "HOME" -> AccountFeed.HOME
@@ -15,7 +16,8 @@ internal fun personalShelf(key: String) = when(key) {
 }
 
 private fun problem(e: Exception): String = when {
-    e is AccountSignInRequired || (e is LoginFailure && e.issue == LoginIssue.REVOKED) ->
+    e is AccountSignInRequired -> "YouTube не открыл этот раздел. Попробуйте ещё раз."
+    e is LoginFailure && e.issue == LoginIssue.REVOKED ->
         "YouTube требует повторного входа. Отключите аккаунт и войдите снова."
     e is LoginFailure && e.issue == LoginIssue.STORAGE ->
         "Не удалось открыть ключ входа. Отключите аккаунт и войдите снова."
@@ -41,10 +43,10 @@ internal suspend fun nextAccountPage(
         seen.add(page)
         val result = load(page)
         for(item in result.items) {
-            if(!home || (item.kind == Kind.VIDEO && !item.short)) items.putIfAbsent(item.key,item)
+            if(!home || !item.short) items.putIfAbsent(item.key,item)
         }
         page = result.next?.takeUnless { it in seen }
-        if(items.size >= minimum || page == null) return AccountPage(items.values.toList(),page)
+        if((items.size >= minimum && (!home || start != null || accountHero(items.values.toList()) != null)) || page == null) return AccountPage(items.values.toList(),page)
     }
     return AccountPage(items.values.toList(),page)
 }
@@ -63,8 +65,10 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     LaunchedEffect(h.message) {
         if(h.message.isNotEmpty()) { delay(3300); h.message = "" }
     }
-    LaunchedEffect(h,h.page == Page.SUBS,retry,h.channelRetry) {
+    LaunchedEffect(h,h.page == Page.SUBS,retry) {
         if(h.page != Page.SUBS) return@LaunchedEffect
+        h.channelsFailed = false
+        h.channelsLoading = true
         var token: String? = null
         val seen = hashSetOf<String>()
         val channels = linkedMapOf<String,Film>()
@@ -82,27 +86,61 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             h.fetched["channels"] = channels.values.toList()
         } catch(e: CancellationException) { throw e }
         catch(_: Exception) {
-            h.message = "Не удалось загрузить список каналов"
-        }
+            h.channelsFailed = true
+        } finally { h.channelsLoading = false }
     }
 
     suspend fun loadPage(token: String?): AccountPage = nextAccountPage(token, home = group == "HOME") { next ->
-        if(owner != null) tv.collection(owner,next)
-        else tv.fetch(checkNotNull(section),next)
+        if(owner != null) {
+            // Some TV channel endpoints contain only the featured shelf. Prefer the
+            // channel's public upload feed to unrelated shelves in that case.
+            if(owner.kind == Kind.CHANNEL && next == null) {
+                val rows = try { Catalog.videos(owner) }
+                    catch(e: CancellationException) { throw e }
+                    catch(_: Exception) { emptyList() }
+                if(rows.isNotEmpty()) return@nextAccountPage AccountPage(rows)
+            }
+            tv.collection(owner,next)
+        } else if(section == AccountFeed.SUBSCRIPTIONS && (next == null || next.startsWith("uploads/"))) {
+            var error: Exception? = null
+            if(next == null) {
+                try {
+                    val result = tv.fetch(section)
+                    if(result.items.isNotEmpty() || result.next != null) return@nextAccountPage result
+                } catch(e: CancellationException) { throw e }
+                catch(e: LoginFailure) { throw e }
+                catch(e: Exception) { error = e }
+                if(h.subscriptions.isEmpty() && h.channelsLoading)
+                    snapshotFlow { !h.channelsLoading || h.subscriptions.size >= FEED_BATCH }.first { it }
+            }
+            val channels = h.subscriptions
+            if(channels.isEmpty()) {
+                if(error != null || h.channelsFailed) throw (error ?: java.io.IOException())
+                return@nextAccountPage AccountPage(emptyList())
+            }
+            val start = next?.substringAfter('/')?.toIntOrNull() ?: 0
+            val owners = channels.drop(start).take(FEED_BATCH)
+            var posts: List<Film> = emptyList()
+            if(!subscriptionFeed(owners,ProviderAccess()) { posts = it }) throw java.io.IOException()
+            val more = start + owners.size
+            AccountPage(posts,if(more < channels.size || h.channelsLoading && owners.isNotEmpty()) "uploads/$more" else null)
+        } else tv.fetch(checkNotNull(section),next)
     }
 
     fun display(result: AccountPage, append: Boolean) {
         val existing = if(!append) emptyList() else if(group == "HOME") h.online else h.fetched[group].orEmpty()
         val items = (existing + result.items).distinctBy { it.key }
         if(group == "HOME") {
-            h.online = items.filter { it.kind == Kind.VIDEO }
+            h.online = items
             h.rank(resetHero = !append)
             if(h.picks().isEmpty()) {
                 if(h.area == Area.WALL) h.area = Area.HERO
                 if(h.origin == Area.WALL) h.origin = Area.HERO
-                if(h.guideSource == Area.WALL) h.guideSource = Area.HERO
             }
-        } else h.fetched[group] = items
+        } else {
+            val uploads = group == "subs/all" && h.continuations[group]?.startsWith("uploads/") == true && append
+            h.fetched[group] = if(uploads) items.sortedByDescending { it.published } else items
+        }
         if(result.next == null || (append && items.size == existing.size)) h.continuations.remove(group)
         else h.continuations[group] = result.next
     }

@@ -44,6 +44,7 @@ internal fun AccountScreen(
     login: suspend ((TvCode) -> Unit) -> Unit,
     logout: suspend () -> Unit,
     done: (Boolean) -> Unit,
+    identity: AccountIdentity?,
     back: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -154,7 +155,8 @@ internal fun AccountScreen(
                         17, Muted, lines = 5)
                 }
                 signedIn -> {
-                    Label("YouTube подключён", 32, bold = true)
+                    Label(identity?.name?.ifBlank { identity.handle } ?: "Аккаунт YouTube", 30, bold = true, lines = 2)
+                    if(identity != null && identity.handle.isNotBlank() && identity.name.isNotBlank()) Label(identity.handle,17,Muted)
                     Spacer(Modifier.height(14.dp))
                     Label("Вы разрешили Кинозалу читать данные YouTube. Здесь можно отключить аккаунт.",
                         17, Muted, lines = 4)

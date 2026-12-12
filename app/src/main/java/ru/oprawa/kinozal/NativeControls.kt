@@ -365,7 +365,7 @@ private fun BoxScope.ChapterRibbon(s: NativeSession) {
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
             TransportText("Главы",17,bold = true)
-            TransportText("Телегид  ↓",15,bold = true)
+            TransportText("Ещё видео  ↓",15,bold = true)
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(13.dp),
             verticalAlignment = Alignment.Bottom) {
