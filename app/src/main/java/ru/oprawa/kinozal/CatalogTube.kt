@@ -39,6 +39,8 @@ private suspend fun <T> fromTube(load: () -> T): T = tubeSlots.withPermit {
         }
     } catch (e: CancellationException) {
         throw e
+    } catch (e: UpcomingLive) {
+        throw e
     } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
         throw IOException("Не удалось загрузить данные YouTube")
@@ -67,19 +69,27 @@ private fun milliseconds(duration: Long, live: Boolean) =
 
 internal fun StreamInfoItem.catalogVideo(owner: Film? = null): Film? {
     val ref = resource(url.orEmpty())?.takeIf { it.kind == Kind.VIDEO } ?: return null
-    if (name.isNullOrBlank() || contentAvailability == ContentAvailability.UPCOMING ||
-        contentAvailability == ContentAvailability.MEMBERSHIP || contentAvailability == ContentAvailability.PAID) return null
+    if (name.isNullOrBlank() || contentAvailability == ContentAvailability.MEMBERSHIP ||
+        contentAvailability == ContentAvailability.PAID) return null
+    // NewPipe uses an exact DateWrapper from upcomingEventData.startTime for premieres.
+    // A regular upload date or a relative publication label alone cannot prove a schedule.
+    val upcoming = contentAvailability == ContentAvailability.UPCOMING
+    val scheduledAt = if (upcoming) {
+        if (streamType != StreamType.VIDEO_STREAM || uploadDate?.isApproximation != false) return null
+        scheduledMillis(uploadDate?.instant?.epochSecond).takeIf { it > 0L } ?: return null
+    } else 0L
     val channel = owner?.takeIf { it.kind == Kind.CHANNEL }
     val uploaderId = uploaderUrl.ownerId()
     if (channel != null && uploaderId.isNotBlank() && channel.id != uploaderId) return null
     val live = streamType.isLive()
     return Film(ref.id, name, uploaderName.orEmpty().ifBlank { channel?.title.orEmpty() },
-        live = live, length = milliseconds(duration, live),
+        live = live, length = milliseconds(duration, live || upcoming),
         thumb = thumbnails.imageUrl().ifEmpty { "https://i.ytimg.com/vi/${ref.id}/hqdefault.jpg" },
         channelId = uploaderId.ifBlank { channel?.id.orEmpty() },
-        info = shortDescription.orEmpty().take(5000), published = uploadDate?.instant?.toEpochMilli() ?: 0L,
-        short = isShortFormContent || "/shorts/" in url,
-        publishedText = textualUploadDate.orEmpty().take(100),
+        info = shortDescription.orEmpty().take(5000), published = if (upcoming) 0L else uploadDate?.instant?.toEpochMilli() ?: 0L,
+        short = !upcoming && !live && !streamType.isReplay() && (isShortFormContent || "/shorts/" in url),
+        scheduledAt = scheduledAt, replay = streamType.isReplay(),
+        publishedText = if (upcoming) "" else textualUploadDate.orEmpty().take(100),
         authorThumb = uploaderAvatars.imageUrl().ifBlank { channel?.thumb.orEmpty() })
 }
 
@@ -128,9 +138,9 @@ internal class ChannelCatalog(
                 ChannelSection.PLAYLISTS -> (item as? PlaylistInfoItem)?.channelPlaylist(owner)
                 else -> (item as? StreamInfoItem)?.catalogVideo(owner)?.let { video ->
                     when(section) {
-                        ChannelSection.SHORTS -> if(video.live) null else video.copy(short = true)
+                        ChannelSection.SHORTS -> if(video.live || video.replay || video.scheduledAt > 0) null else video.copy(short = true)
                         // Completed broadcasts can arrive as ordinary VIDEO_STREAMs on the Live tab.
-                        ChannelSection.LIVE -> video.takeUnless { it.short }
+                        ChannelSection.LIVE -> video.takeUnless { it.short }?.asBroadcast()
                         else -> video.takeUnless { it.short || it.live }
                     }
                 }
@@ -198,7 +208,7 @@ internal suspend fun ChannelCatalog.load(section: ChannelSection, next: Page? = 
             }
         }
     }
-    // An entire page may contain only scheduled/premium entries. Keep a strict request cap.
+    // An entire page may contain only restricted entries. Keep a strict request cap.
     var result = read(next)
     repeat(2) {
         val cursor = result.next ?: return result
@@ -228,7 +238,9 @@ internal suspend fun tubeFeed(ref: Resource): Feed = fromTube {
         val posts = if (tab == null) emptyList() else {
             val page = ChannelTabInfo.getInfo(service, tab)
             if (page.relatedItems.isEmpty() && page.errors.isNotEmpty()) throw IOException()
+            val streams = ChannelTabs.LIVESTREAMS in tab.contentFilters
             page.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.catalogVideo(owner) }
+                .map { if (streams) it.asBroadcast() else it }
                 .distinctBy { it.id }.sortedByDescending { it.published }
         }
         Feed(owner, posts)
@@ -255,16 +267,23 @@ private inline fun <T> optionalField(read: () -> T): T? = try {
 internal suspend fun tubeVideo(id: String): Film = fromTube {
     require(Resource(Kind.VIDEO, id).valid)
     val video = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$id")
-    video.fetchPage()
+    val broadcast = try { fetchBroadcast(id) { video.fetchPage() } }
+    catch (e: UpcomingLive) {
+        val card = e.card ?: throw e
+        return@fromTube if (card.title.isBlank()) card.copy(title = "YouTube · $id") else card
+    }
     require(video.id == id && video.name.isNotBlank())
     val live = video.streamType.isLive()
+    val replay = !live && (broadcast.replay || video.streamType.isReplay())
     Film(id, video.name, optionalField { video.uploaderName }.orEmpty(), live = live,
         length = milliseconds(optionalField { video.length } ?: 0L, live),
         thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
         channelId = optionalField { video.uploaderUrl }.ownerId(),
         published = optionalField { video.uploadDate?.instant?.toEpochMilli() } ?: 0L,
-        short = optionalField { video.isShortFormContent } == true)
+        replay = replay, short = !live && !replay && optionalField { video.isShortFormContent } == true)
 }
+
+private fun Film.asBroadcast() = if (live || scheduledAt > 0 || short || replay) this else copy(replay = true)
 
 internal suspend fun tubePlaylists(query: String): List<Film> = fromTube {
     val search = ServiceList.YouTube.getSearchExtractor(query, listOf(YoutubeSearchQueryHandlerFactory.PLAYLISTS), "")

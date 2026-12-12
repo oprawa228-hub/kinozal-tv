@@ -181,7 +181,7 @@ internal fun accountResume(length: Long, seconds: Long?, percent: Int?): Long {
 }
 
 private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
-    if (!optBoolean("isPlayable", true) || has("unplayableText") || has("upcomingEventData")) return null
+    if (!optBoolean("isPlayable", true) || has("unplayableText")) return null
     val command = command()
     val reel = command.part("reelWatchEndpoint")
     val id = string("videoId").ifEmpty { string("contentId") }
@@ -199,16 +199,20 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
     val flags = part("contentImage","thumbnailViewModel").children("overlays").take(12)
         .flatMap { it.part("thumbnailOverlayBadgeViewModel").children("thumbnailBadges").take(8) }
         .mapNotNull { it.part("thumbnailBadgeViewModel") }.toList()
-    val live = overlays.any { it.string("style") == "LIVE" } ||
+    val broadcast = cardBroadcast(overlays.any { it.string("style") == "UPCOMING" }, metadata()) ?: return null
+    val upcoming = broadcast.upcoming
+    val replay = broadcast.replay
+    val live = !upcoming && !replay && (overlays.any { it.string("style") == "LIVE" } ||
         badges.any { it.string("style") == "BADGE_STYLE_TYPE_LIVE_NOW" } ||
         flags.any { it.string("badgeStyle") == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" || it.part("icon").string("iconType") == "LIVE" } ||
-        contentType == "TILE_CONTENT_TYPE_LIVE"
-    val short = !live && (shortsShelf || reel != null || renderer == "reelItemRenderer" ||
+        contentType == "TILE_CONTENT_TYPE_LIVE")
+    if (shortsShelf && (upcoming || replay)) return null
+    val short = !live && !upcoming && !replay && (shortsShelf || reel != null || renderer == "reelItemRenderer" ||
         renderer == "shortsLockupViewModel" || "SHORT" in contentType || "REEL" in contentType ||
         overlays.any { it.string("style") == "SHORTS" } ||
         command.part("commandMetadata","webCommandMetadata").string("url").startsWith("/shorts/"))
     val seconds = optLong("lengthSeconds", 0).takeIf { it in 1..36000000L }
-    val length = if (live) 0L else seconds?.times(1000L) ?: (
+    val length = if (live || upcoming) 0L else seconds?.times(1000L) ?: (
         sequenceOf(label("lengthText"), metadata().label("lengthText")) +
             overlays.asSequence().map { it.label("text") } + flags.asSequence().map { it.label("text") }
         ).map(::publicDuration).firstOrNull { it > 0 } ?: 0L
@@ -217,12 +221,13 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
     val percent = (children("thumbnailOverlays") + header.children("thumbnailOverlays")).take(20)
         .mapNotNull { it.part("thumbnailOverlayResumePlaybackRenderer")?.optInt("percentDurationWatched",-1) }
         .firstOrNull { it in 0..100 }
-    val position = if (short || live) 0L else accountResume(length,start,percent)
+    val position = if (short || live || upcoming) 0L else accountResume(length,start,percent)
     val (name, authorId, avatar, published) = author()
     return Film(id, title, name, live = live, length = length, channelId = authorId, short = short,
         thumb = (if (short) cover() else "").ifEmpty { "https://i.ytimg.com/vi/$id/hqdefault.jpg" },
         info = label("descriptionSnippet").take(1500),
-        authorThumb = avatar, publishedText = published, remotePosition = position)
+        authorThumb = avatar, publishedText = if (upcoming) "" else published, remotePosition = position,
+        scheduledAt = broadcast.scheduledAt, replay = replay)
 }
 
 private fun JSONObject.playlist(): Film? {

@@ -69,8 +69,14 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, do
                         Modifier.background(foreground, CircleShape).padding(13.dp, 6.dp))
                 }
             } else if (s.ended) {
-                TransportText(if (s.live) "Эфир завершён" else "Видео закончилось", 19, bold = true,
-                    modifier = Modifier.align(Alignment.Center).background(ink, CircleShape).padding(22.dp, 12.dp))
+                Column(Modifier.align(Alignment.Center).background(ink, RoundedCornerShape(20.dp)).padding(24.dp,16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    TransportText(if (s.live) "Эфир завершён" else "Видео закончилось", 19, bold = true)
+                    if (s.live && s.film.youtube) {
+                        Spacer(Modifier.height(16.dp))
+                        Chip("Проверить запись",true)
+                    }
+                }
             } else if (s.shortBoost > 1f) {
                 TransportText(speedLabel(s.shortBoost),16,bold=true,
                     modifier=Modifier.align(Alignment.TopCenter).padding(top=28.dp)
@@ -217,10 +223,25 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
         .26f to Color.Transparent, .46f to Color.Transparent, 1f to Color(0xFA000000)
     )))
     if (!seeking && s.clockVisible) PlayerClock()
+    if (s.live && !seeking) {
+        Row(Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 21.dp,
+            end = if (s.clockVisible) 115.dp else 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            TransportText(if(s.liveDelay == 0L) "В ЭФИРЕ" else "С ЗАДЕРЖКОЙ", 12, bold = true,
+                modifier = Modifier.background(if(s.liveDelay == 0L) Color(0xFFE8203B) else Color(0xFF77411F),
+                    RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
+            if (s.byline.youtube) Avatar(s.byline,32)
+            Column(Modifier.weight(1f)) {
+                TransportText(s.byline.title,18,bold = true,lines = 2)
+                if (s.byline.author.isNotBlank()) TransportText(s.byline.author,13,muted)
+            }
+        }
+    }
+    val length = if (s.live) s.liveEdge else s.duration
     Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(if(s.live && s.chatOn) 20.dp else 38.dp, 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (seeking) {
-            val frac = (s.cursor.toFloat() / s.duration.coerceAtLeast(1)).coerceIn(0f,1f)
+            val frac = (s.cursor.toFloat() / length.coerceAtLeast(1)).coerceIn(0f,1f)
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 55.dp)) {
                 Column(Modifier.width(202.dp).offset(x = (maxWidth - 202.dp) * frac),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,18 +249,22 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
                     s.board?.at(s.cursor)?.let {
                         ChapterPreview(it,Modifier.width(172.dp).aspectRatio(16f/9).clip(Corner))
                     }
-                    TransportText(stamp(s.cursor), 18, ink, true,
+                    val target = when {
+                        !s.live -> stamp(s.cursor)
+                        s.cursor >= length -> "К эфиру"
+                        else -> "−" + stamp(length - s.cursor)
+                    }
+                    TransportText(target, 18, ink, true,
                         Modifier.background(foreground, RoundedCornerShape(10.dp)).padding(13.dp,6.dp))
                     s.chapters.getOrNull(s.currentChapter(s.cursor))?.let {
                         TransportText(it.title,14,bold = true)
                     }
                 }
             }
-        } else {
+        } else if (!s.live) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (s.live) TransportText(if(s.liveDelay == 0L) "В ЭФИРЕ" else "С ЗАДЕРЖКОЙ", 12, bold = true,
-                    modifier = Modifier.background(if(s.liveDelay == 0L) Color(0xFFE8203B) else Color(0xFF534239),
-                        RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
+                if (s.film.replay) TransportText("ЗАПИСЬ", 12, bold = true,
+                    modifier = Modifier.background(Color(0xDB2D383F),RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
                 if (s.byline.youtube) Avatar(s.byline,30)
                 TransportText(s.byline.author,16,bold = true,modifier = Modifier.weight(1f))
                 s.chapters.getOrNull(s.currentChapter())?.let {
@@ -249,9 +274,17 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
             }
             TransportText(s.byline.title,27,bold = true,lines = 2)
         }
-        if (s.duration > 0) {
-            Timeline(if (seeking) s.cursor else s.position, s.duration, markers,
-                if (!s.live) stamp(s.duration) else if (s.liveDelay > 0) "−" + stamp(s.liveDelay) else "Эфир",s.chapters)
+        if (s.live) {
+            if (length > 0 && (seeking || s.liveDelay > 0)) {
+                val point = if (seeking) s.cursor else length - s.liveDelay
+                Timeline(point,length,emptyList(),"Эфир",startLabel = if (seeking) "−" + stamp(length)
+                    else "−" + stamp(s.liveDelay))
+            }
+            if (!seeking && s.buttonTarget == DIM)
+                TransportText(if (s.dim) "Снять затемнение" else "Затемнить экран",14,bold = true,
+                    modifier = Modifier.background(ink,CircleShape).padding(12.dp,5.dp))
+        } else if (length > 0) {
+            Timeline(if (seeking) s.cursor else s.position,length,markers,stamp(length),s.chapters)
         }
         if (!seeking) {
             Spacer(Modifier.height(1.dp))
@@ -284,11 +317,11 @@ internal fun timelineParts(duration: Long, chapters: List<NativeChapter>, marks:
 
 @Composable
 internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: String?,
-                      chapters: List<NativeChapter> = emptyList()) {
+                      chapters: List<NativeChapter> = emptyList(), startLabel: String? = null) {
     val parts = remember(length,chapters,markers) { timelineParts(length,chapters,markers) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (end != null) TransportText(stamp(point),14,bold = true,modifier = Modifier.widthIn(min = if (length >= 3600000) 58.dp else 39.dp))
+        if (end != null) TransportText(startLabel ?: stamp(point),14,bold = true,modifier = Modifier.widthIn(min = if (length >= 3600000) 58.dp else 39.dp))
         Canvas(Modifier.weight(1f).height(18.dp)) {
             fun x(time: Long) = (time.toFloat() / length.coerceAtLeast(1)).coerceIn(0f,1f) * size.width
             val y = center.y

@@ -14,7 +14,8 @@ data class Film(
     val published: Long = 0, val short: Boolean = false, val stream: String = "",
     val authorThumb: String = "", val publishedText: String = "",
     // Supplied by YouTube. Never serialized as guest progress.
-    val remotePosition: Long = 0
+    val remotePosition: Long = 0,
+    val scheduledAt: Long = 0, val replay: Boolean = false
 ) {
     val key get() = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
     fun channel(): Film? = when {
@@ -61,7 +62,11 @@ internal fun encodeFilms(items: List<Film>): String = JSONArray().apply {
     items.forEach { f ->
         put(JSONObject().put("id",f.id).put("title",f.title).put("author",f.author).put("live",f.live)
             .put("yt",f.youtube).put("length",f.length).put("thumb",f.thumb).put("channel",f.channelId)
-            .put("kind",f.kind.name).put("info",f.info.take(5000)).put("date",f.published).put("authorThumb",f.authorThumb).put("publishedText",f.publishedText).put("short",f.short))
+            .put("kind",f.kind.name).put("info",f.info.take(5000)).put("date",f.published).put("authorThumb",f.authorThumb).put("publishedText",f.publishedText).put("short",f.short)
+            .apply {
+                if (f.scheduledAt > 0) put("scheduledAt",f.scheduledAt)
+                if (f.replay) put("replay",true)
+            })
     }
 }.toString()
 
@@ -79,13 +84,32 @@ internal fun decodeFilms(raw: String, allowedMedia: List<Film> = controls): List
             add(Film(id,obj.optString("title"),obj.optString("author"),obj.optBoolean("live"),
                 true,obj.optLong("length"),obj.optString("thumb"),obj.optString("channel"),kind,
                 obj.optString("info"),obj.optLong("date"),obj.optBoolean("short"),
-                authorThumb = obj.optString("authorThumb"), publishedText = obj.optString("publishedText")))
+                authorThumb = obj.optString("authorThumb"), publishedText = obj.optString("publishedText"),
+                scheduledAt = obj.optLong("scheduledAt").coerceAtLeast(0L), replay = obj.optBoolean("replay")))
         }
     }.distinctBy { it.key }
 }
 
 fun resumePoint(pos: Long, length: Long, ended: Boolean): Long =
     if (ended || pos <= 0 || pos >= length - 1000) 0L else pos
+
+internal enum class ChatDisplayMode(val label: String) {
+    SIDE("Сбоку"), OVERLAY("Поверх"), HIDDEN("Скрыт");
+
+    // The player toggles just visibility. Hiding must preserve the last placement.
+    val changes get() = if (this == HIDDEN) mapOf("chatVisible" to false)
+        else mapOf("chatVisible" to true, "chatOverlay" to (this == OVERLAY))
+}
+
+internal class ChatPreferences(private val flag: (String, Boolean) -> Boolean) {
+    val visible get() = flag("chatVisible",true)
+    val overlay get() = flag("chatOverlay",false)
+    val mode get() = when {
+        !visible -> ChatDisplayMode.HIDDEN
+        overlay -> ChatDisplayMode.OVERLAY
+        else -> ChatDisplayMode.SIDE
+    }
+}
 
 class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = false) {
     internal val searchSession = SearchSession()
@@ -107,7 +131,10 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     val timeout get() = prefs.getInt("timeout",3)
     val captionSize get() = prefs.getInt("captionSize",1).coerceIn(0,2)
     val readingSize get() = prefs.getInt("readingSize",1).coerceIn(0,2)
-    val chatVisible get() = flag("chatVisible",false)
+    private val chat = ChatPreferences(::flag)
+    val chatVisible get() = chat.visible
+    val chatOverlay get() = chat.overlay
+    internal val chatMode get() = chat.mode
     val chatSize get() = prefs.getInt("chatSize",1).coerceIn(0,2)
     val chatAvatars get() = flag("chatAvatars", true)
     val chatLeft get() = flag("chatLeft",false)

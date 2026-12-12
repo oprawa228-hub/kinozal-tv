@@ -287,9 +287,8 @@ private fun Results(state: SearchState, library: Library, pinMode: Boolean) {
                                     fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 val details = listOfNotNull(
                                     film.author.takeIf { it.isNotBlank() && it != film.title },
-                                    when {
+                                    broadcastBadge(film) ?: when {
                                         channel && library.isPinned(film.id) -> "Закреплён"
-                                        film.live -> "В эфире"
                                         film.length > 0 -> stamp(film.length)
                                         else -> null
                                     }

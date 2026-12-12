@@ -71,9 +71,9 @@ android {
         applicationId = "ru.oprawa.kinozal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
+        versionCode = 19
         buildConfigField("boolean", "LOCAL_SAMPLES", "false")
-        versionName = "0.4.0-preview.11"
+        versionName = "0.4.0-preview.12"
     }
     val localKey = rootProject.file(".local/kinozal-debug.keystore")
     if (localKey.exists()) signingConfigs.getByName("debug") { storeFile = localKey }

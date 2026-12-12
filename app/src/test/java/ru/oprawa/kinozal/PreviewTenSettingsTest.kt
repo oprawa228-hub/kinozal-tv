@@ -46,7 +46,7 @@ class PreviewTenSettingsTest {
         assertTrue(toggles.all { it.options().isEmpty() })
         assertEquals("motion",MOTION.toggle)
         assertTrue(MOTION.default)
-        assertFalse(CHAT.default)
+        assertNull(CHAT.toggle)
         assertFalse(READ_PAUSE.default)
         assertFalse(MARKS.default)
         assertFalse(HINT.default)

@@ -87,12 +87,18 @@ class ChannelSourceTest {
         val archive = video(games,StreamType.POST_LIVE_STREAM)
         val next = video(nasa).apply { contentAvailability = ContentAvailability.UPCOMING }
         val live = catalog.batch(ChannelSection.LIVE,listOf(active,archive,next),null,emptyList())
-        assertEquals(listOf(lofi.id,games.id),live.items.map { it.id })
+        assertEquals(listOf(lofi.id,games.id,nasa.id),live.items.map { it.id })
         assertTrue(live.items.first().live)
         assertEquals(0L,live.items.first().length)
-        assertFalse(live.items.last().live)
-        assertEquals(654000L,live.items.last().length)
-        val shorts = catalog.batch(ChannelSection.SHORTS,listOf(video(beast),active),null,emptyList())
+        val recording = live.items[1]
+        assertFalse(recording.live)
+        assertTrue(recording.replay)
+        assertEquals(654000L,recording.length)
+        val scheduled = live.items.last()
+        assertFalse(scheduled.live || scheduled.replay)
+        assertEquals(0L,scheduled.length)
+        assertEquals(uploaded.toEpochMilli(),scheduled.scheduledAt)
+        val shorts = catalog.batch(ChannelSection.SHORTS,listOf(video(beast),active,archive,next),null,emptyList())
         assertTrue(shorts.items.single().short)
         assertEquals(beast.id,shorts.items.single().id)
     }

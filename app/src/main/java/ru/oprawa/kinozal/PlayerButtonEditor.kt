@@ -28,7 +28,7 @@ internal fun PlayerButtons.editorRows(signedIn: Boolean): List<NativeAction> {
 }
 
 private fun examples(action: NativeAction) = when (action) {
-    DIM, EDGE -> listOf(CHANNEL,DIM,EDGE,CHAT,QUALITY,CAPTIONS,AUDIO)
+    DIM, EDGE -> broadcastActions(chat = true, quality = true, delayed = true, captions = true, audio = true)
     SAVE -> listOf(SAVE,CHANNEL,DETAILS,COMMENTS,QUALITY,SPEED,CAPTIONS,AUDIO)
     else -> listOf(CHANNEL,DETAILS,COMMENTS,QUALITY,SPEED,CAPTIONS,AUDIO)
 }
@@ -97,7 +97,7 @@ internal fun PlayerButtonEditor(library: Library, back: () -> Unit) {
     }
 
     val live = focus == DIM || focus == EDGE
-    val width = if (!moving && live && library.chatVisible)
+    val width = if (!moving && live && library.chatMode == ChatDisplayMode.SIDE)
         (960 * (1f - chatPaneFraction(library.chatWidth))).toInt() - 40 else 884
     val strip = buttons.layout(if (moving) rows + COMMENTS + QUALITY else examples(focus),width)
     Column(Modifier.fillMaxSize().background(Base).padding(38.dp,25.dp)) {

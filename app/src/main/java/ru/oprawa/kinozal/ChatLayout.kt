@@ -78,7 +78,8 @@ internal fun chatFrame(phase: Float, motion: Boolean): ChatFrame {
 
 @Composable
 internal fun ChatLayoutPreview(
-    library: Library, left: Boolean, widthIndex: Int, sizeIndex: Int, phase: Float, modifier: Modifier
+    library: Library, left: Boolean, widthIndex: Int, sizeIndex: Int, phase: Float, modifier: Modifier,
+    overlay: Boolean = false
 ) {
     val frame = chatFrame(phase,library.flag("motion"))
     val progress by rememberUpdatedState(frame.progress)
@@ -97,6 +98,10 @@ internal fun ChatLayoutPreview(
         val scale = (maxWidth.value / 960f).coerceAtLeast(.1f)
         val preview = remember(source,scale) { Density(source.density * scale, source.fontScale) }
         CompositionLocalProvider(LocalDensity provides preview) {
+            if (overlay) {
+                LiveOverlayStack(recent,left,widthIndex,font,avatars) { progress }
+                return@CompositionLocalProvider
+            }
             Layout(
                 modifier = Modifier.chatPane(widthIndex).clipToBounds(),
                 content = {

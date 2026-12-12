@@ -17,7 +17,7 @@ internal enum class Setting(val title: String, val toggle: String? = null, val d
     QUALITY("Качество видео"), DIRECT("Прямой поток","directVideo",false), BUFFER("Буфер видео"),
     SPEED("Скорость видео"), SOUND("Язык звука"), SUBTITLES("Субтитры"), CAPTION_SIZE("Размер субтитров"),
     READ_SIZE("Текст для чтения"), READ_AVATARS("Аватары","discussionAvatars"), RANK("Порядок"), READ_PAUSE("Пауза при чтении","pauseOnRead",false),
-    CHAT("Показывать чат","chatVisible",false), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары","chatAvatars"),
+    CHAT("Чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары","chatAvatars"),
     CHAT_SIDE("Сторона чата"), CHAT_WIDTH("Ширина чата"),
     REPEAT("После окончания"), SHORT_PANEL("Панель"), SHORT_PREVIEW("В меню"), AHEAD("Предзагрузка","shortAhead"),
     BOOST("Удержание →"), HINT("Подсказка о смене","shortHint",false),
@@ -95,6 +95,7 @@ internal fun Setting.options(current: String? = null): List<String> = when(this)
     BOOST -> boostOptions.map(::speedLabel)
     SPEED -> speedOptions.map(::speedLabel)
     PREFETCH -> listOf("Выкл.","Один ряд","Два ряда")
+    CHAT -> ChatDisplayMode.entries.map { it.label }
     CHAT_SIDE -> listOf("Слева","Справа")
     CHAT_WIDTH -> listOf("Узкий","Обычный","Широкий")
     BUFFER -> listOf("Экономный","Обычный","Увеличенный")
@@ -118,6 +119,7 @@ internal fun Setting.selection(library: Library): Int = when(this) {
     QUALITY -> qualityHeights.indexOf(library.qualityCap)
     SPEED -> speedOptions.indexOf(library.defaultSpeed)
     BOOST -> boostOptions.indexOf(library.shortBoost)
+    CHAT -> library.chatMode.ordinal
     CHAT_SIDE -> if(library.chatLeft) 0 else 1
     CHAT_WIDTH -> library.chatWidth
     CHAT_SIZE -> library.chatSize
@@ -216,11 +218,11 @@ internal fun Settings(library: Library, place: SettingsPlace, find: () -> Unit, 
     val choices = remember(item,language) { item.options(language) }
     val selected = item.selection(library)
 
-    fun save(name: String,value: Any?) {
+    fun save(changes: Map<String,Any?>) {
         saving = true
         scope.launch {
-            if(persist(library.prefs,name,value)) {
-                if(name == HISTORY_KEY) {
+            if(savePreferences(library.prefs,changes)) {
+                if(HISTORY_KEY in changes) {
                     place.cursors[group] = SAVE_SEARCH
                     message = "История поиска очищена"
                 }
@@ -233,6 +235,7 @@ internal fun Settings(library: Library, place: SettingsPlace, find: () -> Unit, 
 
     fun applyChoice() {
         when {
+            item == CHAT -> save(ChatDisplayMode.entries[cursor].changes)
             item == PROFILE -> {
                 picker = false
                 if(cursor != library.profile) change(cursor)
@@ -250,18 +253,18 @@ internal fun Settings(library: Library, place: SettingsPlace, find: () -> Unit, 
             }
             else -> {
                 val write = item.choice(cursor,language)
-                if(write == null) picker = false else save(write.first,write.second)
+                if(write == null) picker = false else save(mapOf(write))
             }
         }
     }
 
     fun activate() {
         when {
-            item.toggle != null -> save(item.toggle,!library.flag(item.toggle,item.default))
+            item.toggle != null -> save(mapOf(item.toggle to !library.flag(item.toggle,item.default)))
             item == SECTIONS -> sections()
             item == PINS -> find()
             item == HIDDEN || item == UPDATE || item == ABOUT || item == BUTTONS -> detail = item
-            item == INDEX && library.flag("wikimediaIndex",false) -> save("wikimediaIndex",false)
+            item == INDEX && library.flag("wikimediaIndex",false) -> save(mapOf("wikimediaIndex" to false))
             choices.isNotEmpty() -> {
                 cursor = selected.coerceAtLeast(0)
                 picker = true

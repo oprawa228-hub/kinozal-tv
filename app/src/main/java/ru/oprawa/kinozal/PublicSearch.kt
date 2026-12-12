@@ -127,20 +127,25 @@ private fun JSONObject.authorName() = listOf("ownerText","longBylineText","short
     .firstNotNullOfOrNull { optJSONObject(it).label().takeIf(String::isNotBlank) }.orEmpty()
 
 private fun publicVideo(item: JSONObject, isShort: Boolean): Film? {
+    if (!item.optBoolean("isPlayable", true) || item.has("unplayableText")) return null
     val id = item.str("videoId")
     val title = item.optJSONObject("title").label().ifBlank { item.optJSONObject("headline").label() }
     if (!Resource(Kind.VIDEO,id).valid || title.isBlank()) return null
     val overlays = item.items("thumbnailOverlays").mapNotNull { it.optJSONObject("thumbnailOverlayTimeStatusRenderer") }
-    val live = item.items("badges").any {
+    val broadcast = item.cardBroadcast(overlays.any { it.str("style") == "UPCOMING" }) ?: return null
+    if (isShort && (broadcast.upcoming || broadcast.replay)) return null
+    val live = !broadcast.upcoming && !broadcast.replay && (item.items("badges").any {
         it.optJSONObject("metadataBadgeRenderer").str("style") == "BADGE_STYLE_TYPE_LIVE_NOW"
-    } || overlays.any { it.str("style") == "LIVE" }
+    } || overlays.any { it.str("style") == "LIVE" })
     val duration = item.optJSONObject("lengthText").label().ifBlank {
         overlays.firstOrNull()?.optJSONObject("text").label()
     }
-    val short = isShort || overlays.any { it.str("style") == "SHORTS" } ||
-        item.path("navigationEndpoint","commandMetadata","webCommandMetadata").str("url").startsWith("/shorts/")
+    val short = !live && !broadcast.upcoming && !broadcast.replay &&
+        (isShort || overlays.any { it.str("style") == "SHORTS" } ||
+            item.path("navigationEndpoint","commandMetadata","webCommandMetadata").str("url").startsWith("/shorts/"))
     val details = item.items("detailedMetadataSnippets").firstOrNull()?.optJSONObject("snippetText").label()
-    return Film(id, title, item.authorName(), live = live, length = if (live) 0L else publicDuration(duration),
+    return Film(id, title, item.authorName(), live = live, length = if (live || broadcast.upcoming) 0L else publicDuration(duration),
+        scheduledAt = broadcast.scheduledAt, replay = broadcast.replay,
         thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg", short = short, channelId = item.ownerKey(),
         info = details.ifEmpty { item.optJSONObject("descriptionSnippet").label() }.take(5000))
 }

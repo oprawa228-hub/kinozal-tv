@@ -188,7 +188,7 @@ internal fun RichCard(
     val playlist = film.kind == Kind.PLAYLIST
     val length = lib.duration(film)
     val pos = lib.start(film)
-    val date = if (film.live || film.kind != Kind.VIDEO) "" else if(split != null && film.publishedText.isNotBlank())
+    val date = if (film.live || film.scheduledAt > 0 || film.kind != Kind.VIDEO) "" else if(split != null && film.publishedText.isNotBlank())
         relativeUploadLabel(film.publishedText) else ageOf(film).ifEmpty { film.publishedText }
     // On the split screen the row already budgets the thumbnail and caption. Imposing
     // a second aspect ratio with a smaller max height lets Compose draw over the avatar.
@@ -203,8 +203,7 @@ internal fun RichCard(
                     Avatar(film,86)
                 }
             } else Poster(film,Modifier.matchParentSize())
-            val badge = when {
-                film.live -> "Эфир"
+            val badge = broadcastBadge(film) ?: when {
                 playlist -> "Плейлист"
                 channel -> "Канал"
                 length > 0 -> stamp(length)

@@ -105,6 +105,7 @@ private class TubeHttp : Downloader() {
                 }
                 result.toString()
             }.orEmpty()
+            if (c.url.path == "/youtubei/v1/player") observeTubePlayer(body, request.dataToSend())
             val result = if (c.url.path == "/youtubei/v1/browse") normalizeChannelCount(body) else body
             return Response(status, c.responseMessage.orEmpty(), c.headerFields, result, link)
         } finally { c.disconnect() }
@@ -143,9 +144,10 @@ private suspend fun fetchTube(item: Film, route: TubeRoute, cap: Int, preferredA
     runInterruptible(Dispatchers.IO) {
         ensureTube()
         val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=" + item.id)
-        extractor.fetchPage()
+        val broadcast = fetchBroadcast(item.id) { extractor.fetchPage() }
         if (extractor.id != item.id) throw IOException("Different video")
-        val live = extractor.streamType == StreamType.LIVE_STREAM
+        val live = extractor.streamType == StreamType.LIVE_STREAM || extractor.streamType == StreamType.AUDIO_LIVE_STREAM
+        val replay = broadcast.isRecording(item, extractor.streamType)
         val transport = selectTubeTransport(live, route, cap, { extractor.hlsUrl }, { tubeAlternatives(extractor,preferredAudio) })
         val description = runCatching {
             val text = extractor.description.content().take(24000)
@@ -160,7 +162,8 @@ private suspend fun fetchTube(item: Film, route: TubeRoute, cap: Int, preferredA
             author = runCatching { extractor.uploaderName }.getOrDefault("").ifBlank { item.author },
             channelId = channel.takeIf { it.matches(Regex("UC[\\w-]{22}")) } ?: item.channelId,
             length = if (live) 0L else length.takeIf { it > 0 } ?: item.length, info = description,
-            live = live, short = !live && (item.short || runCatching { extractor.isShortFormContent }.getOrDefault(false))
+            live = live, scheduledAt = 0L, replay = replay,
+            short = !live && !replay && (item.short || runCatching { extractor.isShortFormContent }.getOrDefault(false))
         )
         val chapters = if (live || model.short) emptyList() else runCatching {
             extractor.streamSegments.map { NativeChapter(it.startTimeSeconds * 1000L,it.title) }

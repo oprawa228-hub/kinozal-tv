@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,13 +26,20 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
         ACCOUNT, PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
         SKIP, MARKS, REPEAT, SHORT_PANEL, SHORT_PREVIEW, AHEAD, HINT, BOOST -> null
         RESUME, RECORD -> selected
-        CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
+        CHAT, CHAT_SIDE, CHAT_WIDTH, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
         TIMEOUT, QUALITY, CAPTION_SIZE, DIRECT -> videos.firstOrNull { !it.live && !it.short }
         else -> videos.firstOrNull { it.channelId == channel && !it.short }
             ?: videos.firstOrNull { !it.short }
     }
 }
 
+
+// A style setting needs an open example even if the viewer hid chat in the player.
+internal fun chatPreviewMode(item: Setting, option: Int, overlay: Boolean) = when {
+    item == CHAT -> ChatDisplayMode.entries[option]
+    overlay -> ChatDisplayMode.OVERLAY
+    else -> ChatDisplayMode.SIDE
+}
 
 internal val exampleShade = Brush.verticalGradient(0f to Color.Transparent,.43f to Color.Transparent,1f to Color(0xe5080a0f))
 private val exampleBorder = Color.White.copy(.11f)
@@ -42,7 +50,7 @@ private fun SettingsGroup.explanation(signed: Boolean) = when(this) {
         "Часы, размер текста, загрузка обложек, разделы и закреплённые каналы."
     SettingsGroup.PLAYER -> "Выберите кнопки под шкалой, язык, качество, скорость и время показа панели."
     SettingsGroup.READING -> "Настройте текст, аватары и порядок комментариев. Видео можно ставить на паузу на время чтения."
-    SettingsGroup.LIVE -> "Выберите, с какой стороны открыть чат, сколько места ему отдать и как показывать сообщения."
+    SettingsGroup.LIVE -> "Покажите чат рядом с видео или поверх него. Можно выбрать сторону, ширину и размер текста."
     SettingsGroup.SHORTS -> "Просмотр в меню, панель плеера, ускорение и переход к следующему ролику."
     SettingsGroup.SPONSOR -> "Пропуск рекламных интеграций по разметке зрителей. Работает в записях, если для них есть метки."
     SettingsGroup.EXTRA -> "Буфер видео, способ подключения, поиск, сведения о приложении и обновления."
@@ -83,11 +91,16 @@ private fun Setting.description(lib: Library, option: Int): String = when(this) 
     READ_AVATARS -> "Показывать аватары рядом с именами авторов комментариев и ответов."
     RANK -> if(option==0) "Начинать с более свежих комментариев текущей страницы." else "Оставлять комментарии в порядке, который предлагает YouTube."
     READ_PAUSE -> if(lib.flag("pauseOnRead",false)) "Остановить видео на время чтения. При выходе оно продолжится, если до этого шло." else "Пока открыты описание или комментарии, воспроизведение продолжается."
-    CHAT -> if(lib.chatVisible) "Открывать обсуждение вместе с эфиром, если чат доступен." else "Видео занимает весь экран. Открыть чат можно с панели эфира."
+    CHAT -> when(ChatDisplayMode.entries[option]) {
+        ChatDisplayMode.SIDE -> "Чат открывается рядом с видео. Кадр уменьшается, чтобы сообщения его не закрывали."
+        ChatDisplayMode.OVERLAY -> "Сообщения появляются поверх эфира. Видео остаётся на весь экран."
+        ChatDisplayMode.HIDDEN -> "Эфир открывается без чата. Кнопка чата в плеере вернёт сообщения на прежнее место."
+    }
     CHAT_SIDE, CHAT_WIDTH, CHAT_SIZE, CHAT_ICONS -> if(!lib.chatVisible)
-        "Пример открытого чата. Чтобы видеть его при запуске эфира, включите «Показывать чат»." else when(this) {
-        CHAT_SIDE -> "Оставить сообщения слева или справа. Кадр сохраняет пропорции."
-        CHAT_WIDTH -> "Увеличьте ширину для длинных сообщений или оставьте больше места видео."
+        "Чат скрыт. Так будут выглядеть сообщения, когда вы откроете его в плеере." else when(this) {
+        CHAT_SIDE -> "Показывать сообщения слева или справа."
+        CHAT_WIDTH -> if(lib.chatOverlay) "Выберите, какую часть кадра могут занимать сообщения."
+            else "Увеличьте ширину для длинных сообщений или оставьте больше места видео."
         CHAT_SIZE -> "Размер текста сообщений в прямом эфире."
         else -> "Показывать аватары рядом с сообщениями зрителей."
     }
@@ -192,13 +205,15 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
             val left = if(item==CHAT_SIDE) option==0 else lib.chatLeft
             val width = if(item==CHAT_WIDTH) option else lib.chatWidth
             val size = if(item==CHAT_SIZE) option else lib.chatSize
-            if(!lib.chatVisible && item==CHAT) PreviewScene(phase,0,Modifier.fillMaxSize())
-            else {
-                Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    PreviewScene(phase,0,Modifier.align(if(left) Alignment.CenterEnd else Alignment.CenterStart)
-                        .fillMaxWidth(1f-chatPaneFraction(width)).aspectRatio(16f/9))
-                    ChatLayoutPreview(lib,left,width,size,phase,Modifier.fillMaxSize())
-                }
+            val mode = chatPreviewMode(item,option,lib.chatOverlay)
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                val scene = if(mode == ChatDisplayMode.SIDE)
+                    Modifier.align(if(left) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
+                        .fillMaxWidth(1f-chatPaneFraction(width)).aspectRatio(16f/9)
+                else Modifier.fillMaxSize()
+                PreviewScene(phase,0,scene)
+                if(mode != ChatDisplayMode.HIDDEN)
+                    ChatLayoutPreview(lib,left,width,size,phase,Modifier.fillMaxSize(),overlay = mode == ChatDisplayMode.OVERLAY)
             }
         }
         REPEAT,AHEAD,HINT,BOOST -> ShortsSample(lib,item,option,tick,motion)

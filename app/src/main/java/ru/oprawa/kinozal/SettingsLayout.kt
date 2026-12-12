@@ -151,9 +151,9 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Label("Что нового",25,bold=true)
             listOf(
+                "Preview 12" to "Эфиры с перемоткой и возвратом к текущему моменту. Чат сбоку или поверх видео.",
                 "Preview 11" to "Shorts из бокового меню. Выбор звука, боковая панель и подготовка следующего ролика.",
-                "Preview 10" to "Новое имя и логотип OprawaTube. Настройки из плеера, живые примеры, редактор кнопок и выбор стороны чата.",
-                "Preview 9" to "Переход на канал из плеера, рекомендации к ролику, история просмотров и русский звук."
+                "Preview 10" to "Новое имя и логотип OprawaTube. Настройки из плеера, живые примеры, редактор кнопок и выбор стороны чата."
             ).forEach { (version,note) ->
                 Spacer(Modifier.height(4.dp))
                 Label(version,16,SettingsMint,true)

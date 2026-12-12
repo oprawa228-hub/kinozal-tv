@@ -66,7 +66,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         session.applyByline(details)
         playerChannel(details)?.let(::posterRequest)?.let { PosterStore.load(it,large = false) }
     }
-    val chat = remember(session) { ChatPanelState(library) }
+    val chat = remember(film.id,library) { ChatPanelState(library) }
     val hasChat = film.live && !tube?.chatToken.isNullOrEmpty()
     val docked = hasChat && !session.ended && chat.hasPanel && !session.reading && session.error == null
     val dockedChoices = docked && session.panel == NativePanel.CHOICES
@@ -184,12 +184,13 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         }
         close()
     }
-    if(!preview) PlayerRemoteHandler(session, pause = { visible = false; session.suspendPlayback() }) { key ->
+    if(!preview) PlayerRemoteHandler(if (hasChat && chat.focused) null else session, pause = { visible = false; session.suspendPlayback() }) { key ->
         when {
             session.settingsOpen -> Unit
+            session.live && session.ended && key == Remote.OK && reload != null -> reload()
             session.live && (session.error != null || session.ended) -> session.handle(key,::leavePlayer,guide)
             session.error != null && key == Remote.OK && reload != null -> reload()
-            showChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
+            hasChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
             key == Remote.OK && session.buttonTarget == CHANNEL ->
                 session.channel?.let { owner ->
                     session.player.pause()
@@ -247,6 +248,11 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
                     Poster(film,Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(9f/16f))
                 }
                 if (session.dim) Box(Modifier.fillMaxSize().background(Color.Black.copy(.55f)))
+                if (!preview && hasChat && chat.overlay && !session.settingsOpen && !session.ended &&
+                    session.error == null && !recommendationsVisible && (session.panel == NativePanel.HIDDEN ||
+                    session.panel == NativePanel.BAR || session.panel == NativePanel.SEEK)) {
+                    ChatOverlay(chat,library,controls = session.panel != NativePanel.HIDDEN)
+                }
                 if (!preview && !session.settingsOpen) NativeOverlay(session, if (library.marks) segments else emptyList(), dockedChoices)
             }
             if (dockedChoices) {
@@ -298,7 +304,11 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private val direct = transport?.direct
     private val source = MediaItem.Builder().setMediaId(film.id)
         .setUri(transport?.hls ?: direct?.url ?: film.stream.ifBlank { "android.resource://${context.packageName}/raw/iceland" })
-        .apply { if (transport?.hls != null) setMimeType(MimeTypes.APPLICATION_M3U8) }
+        .apply {
+            if (transport?.hls != null) setMimeType(MimeTypes.APPLICATION_M3U8)
+            if (film.live) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                .setMinPlaybackSpeed(.97f).setMaxPlaybackSpeed(1.03f).build())
+        }
         .build()
     private val paired = direct?.audioUrl?.let { url ->
         val factory = DefaultMediaSourceFactory(context.applicationContext)
@@ -367,7 +377,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     fun applyByline(details: Film) {
         if (disposed || details.key != film.key || details == byline) return
         byline = details
-        if ((channel != null) != (CHANNEL in available)) updateActions()
+        if (!live && (channel != null) != (CHANNEL in available)) updateActions()
     }
     var command by mutableStateOf(PLAY)
     private var buttons = library.playerButtons()
@@ -388,7 +398,11 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     var position by mutableLongStateOf(0L)
     var cursor by mutableLongStateOf(0L)
     private val window = Timeline.Window()
+    private val selectionLive = LiveCursor()
+    var liveEdge by mutableLongStateOf(0L)
+        private set
     var liveDelay by mutableLongStateOf(0L)
+        private set
     var live by mutableStateOf(film.live)
     var playing by mutableStateOf(true)
     val saved get() = guest && library.has("saved", film)
@@ -516,23 +530,38 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         val nowLive = film.live || player.isCurrentMediaItemLive
-        val hasEdge = nowLive && player.isCurrentMediaItemSeekable
-        if (nowLive != live || hasEdge != (EDGE in available)) updateActions()
+        if (nowLive) updateLiveWindow()
+        if (nowLive != live) updateActions()
+    }
+
+    private fun updateLiveWindow() {
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        val at = if (index in 0 until timeline.windowCount)
+            timeline.getWindow(index,window).defaultPositionMs else 0
+        liveEdge = broadcastEdge(player.isCurrentMediaItemSeekable,at,player.duration)
+        liveDelay = behindBroadcast(liveEdge,player.currentPosition)
+        if ((liveDelay > 0) != (EDGE in available)) updateActions()
+        if (panel == NativePanel.SEEK) {
+            if (liveEdge <= 0) panel = NativePanel.BAR
+            else cursor = selectionLive.target(liveEdge)
+        }
     }
 
     private fun updateActions() {
         live = film.live || player.isCurrentMediaItemLive
-        available = buildList {
+        available = if (live) broadcastActions(
+            hasChat,choices(QUALITY).isNotEmpty(),liveDelay > 0,
+            captions = choices(CAPTIONS).isNotEmpty(),audio = choices(AUDIO).isNotEmpty()
+        ) else buildList {
             if (film.short && guest) add(SAVE)
             if (film.short && !guest && likeAction != null) add(LIKE)
             if (channel != null) add(CHANNEL)
-            add(if (live) DIM else DETAILS)
-            if (!live && canDiscuss(film)) add(COMMENTS)
-            if (live && player.isCurrentMediaItemSeekable) add(EDGE)
-            if (live && hasChat) add(CHAT)
+            add(DETAILS)
+            if (canDiscuss(film)) add(COMMENTS)
             add(PLAY)
             if (choices(QUALITY).isNotEmpty()) add(QUALITY)
-            if (!live) add(SPEED)
+            add(SPEED)
             if (choices(CAPTIONS).isNotEmpty()) add(CAPTIONS)
             if (choices(AUDIO).isNotEmpty()) add(AUDIO)
         }
@@ -762,13 +791,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         val isReady = player.playbackState == Player.STATE_READY
         buffering = player.playbackState == Player.STATE_BUFFERING && now - bufferingSince > 500 &&
             (!live || foreground && player.playWhenReady)
-        if (live) {
-            val timeline = player.currentTimeline
-            val index = player.currentMediaItemIndex
-            liveDelay = if (index in 0 until timeline.windowCount && player.isCurrentMediaItemSeekable)
-                behindBroadcast(timeline.getWindow(index,window).defaultPositionMs,position)
-            else 0
-        }
+        if (live && !ended) updateLiveWindow()
         if (message != null && now > messageUntil) message = null
         if (live && !ended && error == null && !disposed) monitorLive(now)
         if (guest && player.isPlaying && now - lastSave >= 3000) save()
@@ -881,24 +904,42 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     private fun seek() {
-        if (!player.isCurrentMediaItemSeekable || duration <= 0) return
-        cursor = player.currentPosition
-        wantPreviews = true
+        if (live) {
+            updateLiveWindow()
+            if (liveEdge <= 0) {
+                notifyUser("На этом эфире перемотка недоступна")
+                return
+            }
+            selectionLive.start(liveEdge,player.currentPosition)
+            cursor = selectionLive.target(liveEdge)
+        } else {
+            if (!player.isCurrentMediaItemSeekable || duration <= 0) return
+            cursor = player.currentPosition
+            wantPreviews = true
+        }
         panel = NativePanel.SEEK
     }
 
     override fun press(button: PlayerButton, heldMs: Long): Boolean {
         if (disposed || settingsOpen || error != null) return false
-        val gesture = playerGesture(button,panel,film.short,live,heldMs)
+        if (live && (!foreground || ended || liveRequest != null || reconnect.pending != null)) return false
+        val gesture = if (live) liveGesture(button,panel,liveEdge,heldMs)
+            else playerGesture(button,panel,film.short,live,heldMs)
         if (gesture == PlayerGesture.PASS || !player.isCurrentMediaItemSeekable || player.duration <= 0) return false
         duration = player.duration
         recordInput(button.name)
         when (gesture) {
             PlayerGesture.SCRUB -> {
                 if (panel != NativePanel.SEEK) seek()
-                val next = seekCursor(cursor,duration,button.direction,heldMs)
-                if (heldMs > 0 && next == cursor) return false
-                cursor = next
+                if (live) {
+                    if (liveEdge <= 0) return false
+                    if (!selectionLive.move(liveEdge,button.direction,heldMs) && heldMs > 0) return false
+                    cursor = selectionLive.target(liveEdge)
+                } else {
+                    val next = seekCursor(cursor,duration,button.direction,heldMs)
+                    if (heldMs > 0 && next == cursor) return false
+                    cursor = next
+                }
                 if (heldMs == 0L) reportGuest("Media3 seekPreview key=$button cursor=$cursor")
             }
             PlayerGesture.CHAPTER_FOCUS -> {
@@ -921,6 +962,23 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             PlayerGesture.PASS -> return false
         }
         return true
+    }
+
+    private fun goLive() {
+        player.seekToDefaultPosition()
+        player.play()
+        panel = NativePanel.HIDDEN
+        reportGuest("Media3 returnLive position=${player.currentPosition}")
+    }
+
+    private fun commitLiveSeek() {
+        updateLiveWindow()
+        if (liveEdge <= 0) return
+        if (selectionLive.behind == 0L) return goLive()
+        val target = selectionLive.target(liveEdge)
+        reportGuest("Media3 liveSeek delayMs=${liveEdge-target} edgeMs=$liveEdge target=$target")
+        player.seekTo(target)
+        panel = NativePanel.HIDDEN
     }
 
     private fun seekTo(time: Long) {
@@ -1002,12 +1060,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 if (settingsPause.enter(true,playing,false)) player.pause()
                 settingsOpen = true
             }
-            EDGE -> {
-                player.seekToDefaultPosition()
-                player.play()
-                panel = NativePanel.HIDDEN
-                reportGuest("Media3 returnLive position=${player.currentPosition}")
-            }
+            EDGE -> goLive()
             SAVE -> if (guest) library.toggle("saved", film)
             LIKE -> confirmLike = likeAction
             DIM -> dim = !dim
@@ -1107,8 +1160,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             NativePanel.SEEK -> when (key) {
                 Remote.BACK -> panel = NativePanel.HIDDEN
                 Remote.DOWN -> panel = NativePanel.BAR
-                Remote.LEFT, Remote.RIGHT -> cursor = (cursor + if (key == Remote.LEFT) -10000 else 10000).coerceIn(0, duration)
-                Remote.OK -> seekTo(cursor)
+                Remote.LEFT, Remote.RIGHT -> press(if (key == Remote.LEFT) PlayerButton.LEFT else PlayerButton.RIGHT,0)
+                Remote.OK -> if (live) commitLiveSeek() else seekTo(cursor)
                 else -> Unit
             }
             NativePanel.HIDDEN, NativePanel.BAR -> {
@@ -1130,7 +1183,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                     Remote.RIGHT -> move(1)
                     Remote.UP -> seek()
                     Remote.DOWN -> {
-                        if (chapters.isNotEmpty() && duration > 0 && player.isCurrentMediaItemSeekable) {
+                        if (!live && chapters.isNotEmpty() && duration > 0 && player.isCurrentMediaItemSeekable) {
                             chapter = currentChapter().coerceAtLeast(0)
                             wantPreviews = true
                             panel = NativePanel.CHAPTERS

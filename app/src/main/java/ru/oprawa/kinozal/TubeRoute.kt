@@ -56,6 +56,7 @@ internal fun tubeFailure(error: Throwable, sdk: Int): String {
         chain.any { it is PrivateContentException } -> "Это закрытое видео"
         chain.any { it is SignInConfirmNotBotException || it is ReCaptchaException } ->
             "YouTube требует подтверждения доступа"
+        chain.any { it is UpcomingLive } -> "Трансляция ещё не началась"
         chain.any { it is ContentNotAvailableException } -> "Это видео сейчас недоступно"
         chain.any { it is NoTubeStream } -> "YouTube не предоставил совместимый поток"
         chain.any { it is UnknownHostException } -> "Не найден сервер YouTube · DNS"
