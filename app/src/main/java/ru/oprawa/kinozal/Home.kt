@@ -185,6 +185,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                     else -> Grid(h,h.page.title,3)
                 }
             }
+            if (h.inChannel) ChannelHeader(h, expanded)
             Row(Modifier.width(inset).clipToBounds()) {
                 Box(Modifier.wrapContentWidth(Alignment.Start,unbounded=true)) {
                     Rail(h,expanded)
@@ -328,8 +329,11 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
     val active = h.area in listOf(Area.WALL,Area.GRID)
     val first = ((index/columns)-1).coerceAtLeast(0)*columns
     Column(Modifier.fillMaxSize().background(Base).padding(start=25.dp,top=15.dp,end=30.dp)) {
-        Heading(title,h.page == Page.HOME && h.lib.flag("clock"))
-        Spacer(Modifier.height(10.dp))
+        if (h.inChannel) Spacer(Modifier.height((ChannelTop - 15).dp))
+        else {
+            Heading(title,h.page == Page.HOME && h.lib.flag("clock"))
+            Spacer(Modifier.height(10.dp))
+        }
         if(items.isEmpty()) {
             val text = when {
                 h.busy -> "Получаем видео…"

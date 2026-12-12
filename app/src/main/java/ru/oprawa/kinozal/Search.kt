@@ -1,14 +1,9 @@
 package ru.oprawa.kinozal
 
-import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.speech.RecognizerIntent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -33,6 +28,11 @@ fun Search(
     channelPosts: List<Film>? = null, channelName: String? = null
 ) = key(state, library, pinMode, library.signedIn) {
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
+    val keeper = searchKeeper()
+    DisposableEffect(host, state) {
+        keeper.visible = true
+        onDispose { if (!host.isChangingConfigurations) keeper.visible = false }
+    }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val prefs = if (library.signedIn) null else library.prefs
@@ -42,8 +42,6 @@ fun Search(
     var saving by remember { mutableStateOf(prefs?.getBoolean(SAVE_KEY, true) == true) }
     var history by remember { mutableStateOf(prefs?.getString(HISTORY_KEY, null)?.let(::readQueries).orEmpty()) }
     var editing by remember { mutableStateOf(false) }
-    var voicePending by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
 
     fun store(items: List<String>) {
         if (prefs == null || library.signedIn || history == items) return
@@ -66,36 +64,9 @@ fun Search(
         if (prefs != null) store(rememberQuery(history, input, saving))
     }
 
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
-        if (voicePending) {
-            voicePending = false
-            val phrases = if (answer.resultCode != Activity.RESULT_OK) null else try {
-                answer.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.filterNotNull()
-            } catch (_: RuntimeException) { null }
-            val result = voiceResult(answer.resultCode, phrases)
-            notice = result.notice
-            result.query?.let { submit(it) }
-        }
-    }
-
-    fun dictate() {
-        if (voicePending) return
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, if (pinMode) "Название канала" else "Что найти?")
-        voicePending = true
-        try {
-            speech.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            voicePending = false
-            notice = "Голосовой ввод недоступен. Выберите поле справа"
-        } catch (_: SecurityException) {
-            voicePending = false
-            notice = "Нет доступа к голосовому вводу. Выберите поле справа"
-        }
+    VoiceLauncher(state.voice, pinMode) { result ->
+        state.notice = result.notice
+        result.query?.let { submit(it) }
     }
 
     LaunchedEffect(Unit) {
@@ -116,32 +87,37 @@ fun Search(
         accountQueries = phrases
     }
     val request = state.pending
+    DisposableEffect(request, host) {
+        onDispose { if (!host.isChangingConfigurations) request?.cancel() }
+    }
     LaunchedEffect(request) {
         if (request == null) return@LaunchedEffect
-        if (request.delayed) delay(140)
+        if (request.delayed && !request.started) delay(140)
         ChannelDirectory.prepare(host.resources)
-        request.started = true
-        // Capture this profile's authorization once. Only a still-current request may report a fallback.
-        // A replayed private phrase must not reach a third-party index, even on retry.
-        val useAccount = account != null && library.flag("youtubeSearch",false) &&
-            accountSearchAllowed(request.query,!request.delayed)
-        val access = if (request.fromAccount || useAccount) ProviderAccess(wiki = false) else library.access
-        var fallback: String? = null
-        val matches = try {
-            if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
-            else withContext(Dispatchers.IO) {
-                suspend fun regular() = Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
-                if(useAccount) searchWithAccount(request.query, account::search, ::regular) {
-                    fallback = "Поиск с аккаунтом недоступен. Показаны общие результаты YouTube."
-                } else regular()
+        ensureActive()
+        val result = request.once(keeper.viewModelScope) {
+            // A replayed private phrase must not reach a third-party index, even on retry.
+            val useAccount = account != null && library.flag("youtubeSearch",false) &&
+                accountSearchAllowed(request.query,!request.delayed)
+            val access = if (request.fromAccount || useAccount) ProviderAccess(wiki = false) else library.access
+            var fallback: String? = null
+            val matches = try {
+                if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
+                else withContext(Dispatchers.IO) {
+                    suspend fun regular() = Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
+                    if(useAccount) searchWithAccount(request.query, account::search, ::regular) {
+                        fallback = "Поиск с аккаунтом недоступен. Показаны общие результаты YouTube."
+                    } else regular()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
+            SearchResponse(matches, fallback)
         }
-        if (request === state.pending && fallback != null) notice = fallback
-        state.complete(request, pinMode, matches)
+        if (request === state.pending && result.notice != null && state.notice == null) state.notice = result.notice
+        state.complete(request, pinMode, result.matches)
     }
 
     val recent = when {
@@ -161,7 +137,7 @@ fun Search(
         val long = key == Remote.HOLD
         if (long && (state.focus !in listOf(QUERY, RESULT) || state.focus == RESULT && pinMode)) return
         when (state.focus) {
-            MICROPHONE -> dictate()
+            MICROPHONE -> state.voice.begin()
             FIELD -> {
                 state.enterEditor()
                 editing = true
@@ -190,10 +166,10 @@ fun Search(
     }
 
     RemoteHandler { key ->
-        notice = null
+        if (state.voice.consumes(key, clockMs())) return@RemoteHandler
+        state.notice = null
         when {
             editing -> if (key == Remote.BACK) closeEditor()
-            voicePending -> if (key == Remote.BACK) voicePending = false
             key == Remote.BACK -> if (state.focus == CONFIRM) state.focus = CLEAR else back()
             key == Remote.OK || key == Remote.HOLD -> select(key)
             state.focus == RESULT -> state.moveCard(key)
@@ -233,7 +209,7 @@ fun Search(
     }
 
     SearchView(
-        state, library, pinMode, editing, notice, recent, saving, history.isNotEmpty(),
+        state, library, pinMode, editing, state.notice, recent, saving, history.isNotEmpty(),
         change = { state.change(it, confirmed = false) },
         commit = { if (editing) submit(it) },
         dismiss = ::closeEditor, channelName = channelName,

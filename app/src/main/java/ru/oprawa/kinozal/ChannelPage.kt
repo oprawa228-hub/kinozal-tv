@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -63,21 +62,65 @@ internal fun HomeState.handleSectionChoice(key: Remote) {
     }
 }
 
+// Share the top inset between the two panes. It stays fixed as channel art arrives.
+internal const val ChannelTop = 106
+
+internal fun channelAudience(count: Long): String {
+    if (count < 1L) return ""
+    if (count < 1000) {
+        val form = when {
+            count % 100 in 11L..14L -> "подписчиков"
+            count % 10 == 1L -> "подписчик"
+            count % 10 in 2L..4L -> "подписчика"
+            else -> "подписчиков"
+        }
+        return "$count $form"
+    }
+    val (unit, label) = when {
+        count >= 1_000_000_000 -> 1_000_000_000L to "млрд"
+        count >= 1_000_000 -> 1_000_000L to "млн"
+        else -> 1_000L to "тыс."
+    }
+    val whole = count / unit
+    val tenth = count % unit * 10 / unit
+    val number = if (tenth == 0L) whole.toString() else "$whole,$tenth"
+    return "$number $label подписчиков"
+}
+
 @Composable
-internal fun ChannelBrand(h: HomeState, item: Film) {
+internal fun ChannelHeader(h: HomeState, expanded: Boolean) {
     val catalog = h.channelScreen.catalog
-    val channel = catalog?.owner ?: item
-    val art = catalog?.banner.orEmpty()
-    val banner = channel.copy(thumb=art,title="")
-    Column(Modifier.fillMaxWidth().padding(bottom=4.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        if(art.isNotEmpty() && posterRequest(banner) != null)
-            Poster(banner,Modifier.fillMaxWidth().height(50.dp).clip(Corner))
-        else Box(Modifier.fillMaxWidth().height(38.dp).clip(Corner).background(
-            Brush.horizontalGradient(listOf(Color(0xff26343d),Panel,Color(0xff41343c)))))
-        Row(Modifier.fillMaxWidth().padding(start=4.dp),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            Avatar(channel,42)
-            Label(channel.title,15,bold=true,lines=2,modifier=Modifier.weight(1f))
+    val owner = catalog?.owner ?: h.collection ?: return
+    val banner = remember(owner, catalog) {
+        catalog?.banner?.takeIf { it.isNotBlank() }?.let { url ->
+            owner.copy(thumb = url, title = "").takeIf { posterRequest(it) != null }
+        }
+    }
+    val audience = channelAudience(catalog?.subscribers ?: -1)
+    val ground = Color(0xff151719)
+    // Keep the channel identity over an opaque field, with a soft transition to the
+    // panorama. The bottom fades into the film grid, including on channels without art.
+    Box(Modifier.fillMaxWidth().padding(start = if (expanded) CatalogPaneWidth else CatalogRailWidth)
+        .height(ChannelTop.dp).background(ground)) {
+        Box(Modifier.matchParentSize().padding(start = if (expanded) 60.dp else 175.dp)) {
+            if (banner != null) Poster(banner, Modifier.matchParentSize(), large = true)
+            else Box(Modifier.matchParentSize().background(coverGradient))
+        }
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            0f to ground, .21f to ground, .40f to ground.copy(alpha=.65f),
+            .60f to Color.Transparent)))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to Color.Transparent, .64f to Color.Transparent, 1f to Base)))
+        Row(Modifier.padding(start=19.dp, bottom=9.dp).align(Alignment.CenterStart),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Avatar(owner, 58)
+            Column(Modifier.widthIn(max = if (expanded) 210.dp else 258.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Label(owner.title, if (owner.title.length > 19) 20 else 24,
+                    bold=true, lines=2)
+                if (audience.isNotEmpty()) Label(audience, 14, Color(0xffd3d5d9))
+            }
         }
     }
 }

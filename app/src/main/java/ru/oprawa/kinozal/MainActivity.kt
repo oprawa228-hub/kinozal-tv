@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
                             account.edit().putInt("profile",index).apply()
                             profile = index
                         }
-                        val home = remember { HomeState(library) }
+                        val home = rememberSearchHome(library)
                         val film = current
                         fun close() { guide = false; current = null }
                         BackHandler { stopSeeking(); route(Remote.BACK) }

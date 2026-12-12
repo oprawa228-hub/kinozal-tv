@@ -37,7 +37,7 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
                         prefetchPoster(nextPoster)
                     }
                 }
-                TubePlayer(film,library,close,{show(true)}) { delta ->
+                TubePlayer(film,library,close,{show(true)},guide) { delta ->
                     val index = shorts.indexOfFirst { it.key == film.key }
                     val next = shorts.getOrNull(index + delta)
                     if (next != null) {
@@ -58,7 +58,7 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
                     next != null
                 }
             }
-            else NativePlayer(film,library,close) { show(true) }
+            else NativePlayer(film,library,close, recommendationsVisible=guide) { show(true) }
         }
         if(guide) Guide(home,film,{ show(false) },play)
     }

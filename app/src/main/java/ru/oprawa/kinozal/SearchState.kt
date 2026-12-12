@@ -6,6 +6,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import org.json.JSONArray
 import org.json.JSONException
 
@@ -38,6 +41,10 @@ internal class SearchSession {
         phrases = rememberQuery(phrases, query, enabled = true)
     }
 
+    fun restore(previous: SearchSession) {
+        phrases = previous.phrases
+    }
+
     // Keep the session first so a delayed account response cannot move the focused row.
     fun withYouTube(confirmed: List<String>): List<String> =
         (phrases + confirmed).distinctBy { it.lowercase() }
@@ -46,7 +53,9 @@ internal class SearchSession {
 internal fun spokenQuery(success: Boolean, phrases: List<String>?): String? =
     if (success) phrases?.firstOrNull { it.isNotBlank() }?.trim() else null
 
-internal data class Recognition(val query: String? = null, val notice: String? = null)
+internal data class Recognition(val query: String? = null, val notice: String? = null) {
+    override fun toString() = "Recognition(<redacted>)"
+}
 
 internal fun voiceResult(code: Int, phrases: List<String>?): Recognition {
     val result = spokenQuery(code == Activity.RESULT_OK, phrases)
@@ -55,6 +64,7 @@ internal fun voiceResult(code: Int, phrases: List<String>?): Recognition {
         Activity.RESULT_CANCELED -> null
         Activity.RESULT_OK, RecognizerIntent.RESULT_NO_MATCH -> "Не удалось разобрать речь. Попробуйте ещё раз"
         RecognizerIntent.RESULT_AUDIO_ERROR -> "Микрофон недоступен. Выберите поле справа"
+        RecognizerIntent.RESULT_CLIENT_ERROR -> "Не удалось запустить распознавание. Выберите поле справа"
         RecognizerIntent.RESULT_NETWORK_ERROR -> "Распознавание недоступно без сети. Можно ввести текст"
         RecognizerIntent.RESULT_SERVER_ERROR -> "Служба распознавания не отвечает. Можно ввести текст"
         else -> "Голосовой ввод недоступен. Выберите поле справа"
@@ -77,12 +87,29 @@ internal enum class SearchFocus {
     MICROPHONE, FIELD, ERASE, QUERY, REMOVE, SAVE, CLEAR, CONFIRM, CATEGORY, RESULT, RETRY
 }
 
+internal class SearchResponse(val matches: List<Film>?, val notice: String?)
+
 // Identity matters even for two identical queries separated by another one.
 internal class SearchRequest(val query: String, val delayed: Boolean, val fromAccount: Boolean = false) {
     var started = false
+    private var running: Deferred<SearchResponse>? = null
+
+    // Called on the main thread. A replacement screen can await the same search.
+    suspend fun once(scope: CoroutineScope, search: suspend () -> SearchResponse): SearchResponse {
+        started = true
+        val work = running ?: scope.async { search() }.also { running = it }
+        return work.await()
+    }
+
+    fun cancel() {
+        running?.cancel()
+        running = null
+    }
 }
 
 class SearchState {
+    internal val voice = VoiceInput()
+    internal var notice by mutableStateOf<String?>(null)
     internal var text by mutableStateOf("")
         private set
     internal var pending by mutableStateOf<SearchRequest?>(null)

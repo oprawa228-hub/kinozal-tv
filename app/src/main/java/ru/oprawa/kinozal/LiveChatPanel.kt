@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 
+internal const val ChatPaneFraction = .37f
+
 private enum class LiveCommand { TOGGLE, RETRY, DETAILS, GUIDE }
 
 internal class ChatPanelState(private val library: Library) {
@@ -47,6 +49,18 @@ internal class ChatPanelState(private val library: Library) {
         maxOffset = 0
     }
 
+    fun toggle(readingMode: Boolean) {
+        if (readingMode) {
+            if (!enabled) library.set("chatVisible",true)
+            read(rows.lastOrNull()?.id)
+        } else {
+            library.set("chatVisible",!enabled)
+            commands = false
+            reading = false
+            anchor = null
+        }
+    }
+
     fun showControls() {
         commands = true
         reading = false
@@ -73,15 +87,7 @@ internal class ChatPanelState(private val library: Library) {
             Remote.UP -> command = choices[(index - 1).coerceAtLeast(0)]
             Remote.DOWN -> command = choices[(index + 1).coerceAtMost(choices.lastIndex)]
             Remote.HOLD, Remote.RIGHT, Remote.OK -> when (choices[index]) {
-                LiveCommand.TOGGLE -> {
-                    if (key == Remote.OK) {
-                        library.set("chatVisible",!enabled)
-                        commands = false
-                    } else {
-                        if (!enabled) library.set("chatVisible",true)
-                        read(rows.lastOrNull()?.id)
-                    }
-                }
+                LiveCommand.TOGGLE -> toggle(key != Remote.OK)
                 LiveCommand.RETRY -> { attempt++; showControls(); commands = false }
                 LiveCommand.DETAILS -> { commands = false; details() }
                 LiveCommand.GUIDE -> { commands = false; guide() }
@@ -137,7 +143,7 @@ internal fun ChatSubscription(chat: ChatPanelState, video: String, token: String
 @Composable
 internal fun ChatSide(chat: ChatPanelState, library: Library) {
     val font = listOf(14,16,19)[library.chatSize.coerceIn(0,2)]
-    Column(Modifier.fillMaxWidth(.37f).fillMaxHeight().background(Base).padding(16.dp),
+    Column(Modifier.fillMaxWidth(ChatPaneFraction).fillMaxHeight().background(Base).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (chat.commands) chat.Buttons()
         if (!chat.enabled) return@Column

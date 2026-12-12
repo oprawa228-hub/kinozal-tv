@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -42,7 +43,7 @@ private fun TransportText(value: String, size: Int = 15, color: Color = foregrou
 }
 
 @Composable
-internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sponsorStatus: String) {
+internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sponsorStatus: String, dockedChoices: Boolean) {
     val error = s.error
     if (error != null) {
         Column(Modifier.align(Alignment.Center).background(ink,RoundedCornerShape(20.dp)).padding(32.dp),
@@ -73,7 +74,7 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sp
         }
         NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers, sponsorStatus)
         NativePanel.CHAPTERS -> ChapterRibbon(s)
-        NativePanel.CHOICES -> SelectTrack(s)
+        NativePanel.CHOICES -> if (!dockedChoices) SelectTrack(s)
         NativePanel.INFO -> Details(s)
         NativePanel.DISCUSSION -> {
             Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.41f).fillMaxHeight().background(Base),
@@ -118,7 +119,7 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
         TransportText(time.format(remember { DateTimeFormatter.ofPattern("HH:mm") }), 19,
             bold = true, modifier = Modifier.align(Alignment.TopEnd).padding(36.dp, 24.dp))
     }
-    Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(38.dp, 32.dp),
+    Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(if(s.live && s.chatOn) 20.dp else 38.dp, 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (seeking) {
             val frac = (s.cursor.toFloat() / s.duration.coerceAtLeast(1)).coerceIn(0f,1f)
@@ -138,8 +139,9 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (s.live) TransportText("В ЭФИРЕ", 12, bold = true,
-                    modifier = Modifier.background(Color(0xFFE8203B), RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
+                if (s.live) TransportText(if(s.liveDelay == 0L) "В ЭФИРЕ" else "С ЗАДЕРЖКОЙ", 12, bold = true,
+                    modifier = Modifier.background(if(s.liveDelay == 0L) Color(0xFFE8203B) else Color(0xFF534239),
+                        RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
                 else Box(Modifier.size(29.dp).background(Color(0xFF363B42),CircleShape), contentAlignment = Alignment.Center) {
                     TransportText(s.film.author.take(1),15,bold = true)
                 }
@@ -153,7 +155,7 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
         }
         if (s.duration > 0) {
             Timeline(if (seeking) s.cursor else s.position, s.duration, markers,
-                if (s.live) "−" + stamp(s.liveDelay) else stamp(s.duration),s.chapters)
+                if (!s.live) stamp(s.duration) else if (s.liveDelay > 0) "−" + stamp(s.liveDelay) else "Эфир",s.chapters)
         }
         if (!seeking) {
             Spacer(Modifier.height(1.dp))
@@ -242,6 +244,7 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
         SAVE -> if (s.saved) "Сохранено" else "Сохранить"
         EDGE -> action.title
         SPEED -> if (s.speed != 1f) speedLabel(s.speed) else ""
+        CHAT -> action.title
         DIM -> if (s.dim) "Светлее" else "Темнее"
         else -> ""
     }
@@ -252,15 +255,18 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
         contentAlignment = Alignment.Center) {
         when {
             action == CAPTIONS || action == AUDIO -> {
-                Column(Modifier.width(106.dp).padding(horizontal = 8.dp),
+                Column(Modifier.width(if(s.live && s.chatOn) 75.dp else 106.dp).padding(horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     TransportText(action.title,13,color,true)
-                    val enabled = action == CAPTIONS && language?.override != null
-                    TransportText(language?.compact ?: "Авто",12,
+                    val enabled = action == CAPTIONS && language != null && !language.off
+                    val state = language?.compact ?: if (action == CAPTIONS) "Выкл." else "Авто"
+                    TransportText(state,12,
                         if (selected) ink else if (enabled) mint else muted, enabled)
                 }
             }
-            label.isNotEmpty() -> TransportText(label, 14, color, true, Modifier.padding(horizontal = 13.dp))
+            label.isNotEmpty() -> TransportText(label, 14,
+                if(action == CHAT && s.chatOn && !selected) mint else color, true,
+                Modifier.padding(horizontal = if(s.live && s.chatOn) 10.dp else 13.dp))
             action == DETAILS -> {
                 Canvas(Modifier.size(19.dp)) {
                     drawCircle(color, style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx()))
@@ -303,40 +309,80 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
 }
 
 @Composable
-private fun BoxScope.SelectTrack(s: NativeSession) {
+internal fun BoxScope.SelectTrack(s: NativeSession, docked: Boolean = false) {
     val languages = s.command == AUDIO || s.command == CAPTIONS
-    val count = if (languages) 7 else 8
-    val start = (s.selection - 3).coerceIn(0, (s.options.size - count).coerceAtLeast(0))
+    val enlarged = LocalDensity.current.fontScale > 1.16f
+    val count = if (languages) (if(enlarged) 6 else 7) else 8
+    val rows = visibleTrackRange(s.options.size,s.selection,count)
+    val scrolling = languages && s.options.size > count
     val title = when (s.command) {
         AUDIO -> "Звуковая дорожка"
         CAPTIONS -> "Субтитры"
         else -> s.command.title
     }
-    Column(Modifier.align(Alignment.CenterEnd).padding(end = 36.dp)
-        .width(if (languages) 336.dp else 278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp)).padding(17.dp),
+    val pane = if (docked) Modifier.align(Alignment.Center).fillMaxWidth()
+        else Modifier.align(Alignment.CenterEnd).padding(end = 36.dp)
+            .width(if (languages) 336.dp else 278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp))
+    Column(pane.padding(17.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        TransportText(title,21,bold = true,modifier = Modifier.padding(start = 9.dp,bottom = if (languages) 0.dp else 9.dp))
-        if (languages) {
-            val current = s.activeLanguage(s.command)?.label ?: "Авто"
-            TransportText("Сейчас · $current",13,muted,modifier = Modifier.padding(start = 9.dp,bottom = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(start=9.dp,end=8.dp,bottom=if(languages) 0.dp else 9.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            TransportText(title,if(languages && enlarged) 18 else 21,bold=true,modifier=Modifier.weight(1f))
+            if(scrolling) TransportText("${s.selection+1} / ${s.options.size}",12,muted,
+                modifier=Modifier.padding(start=5.dp))
         }
-        for (index in start until minOf(start + count, s.options.size)) {
-            val item = s.options[index]
-            val focus = s.selection == index
-            val color = if (focus) ink else foreground
-            Row(Modifier.fillMaxWidth().height(if (languages) 51.dp else 43.dp).highlight(focus)
-                .background(if (focus) foreground else Color.Transparent,RoundedCornerShape(11.dp))
-                .padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    TransportText(item.label, 15, color, true)
-                    if (item.detail.isNotBlank()) TransportText(item.detail,13,if (focus) ink else muted)
+        if (languages) {
+            val current = s.activeLanguage(s.command)
+            val status = when {
+                s.options.isEmpty() -> "Нет доступных дорожек"
+                current?.off == true -> "Сейчас выключены"
+                current != null -> "Сейчас · ${current.description}"
+                else -> "Автоматический выбор"
+            }
+            TransportText(status,13,muted,modifier=Modifier.padding(start=9.dp,end=6.dp,bottom=8.dp),lines=2)
+        }
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(end=if(scrolling) 10.dp else 0.dp),
+                verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                for (index in rows) TrackChoiceRow(s,index,languages,enlarged)
+            }
+            val total = s.options.size
+            if(scrolling) {
+                Canvas(Modifier.matchParentSize().padding(vertical=6.dp)) {
+                    val x = size.width - 1.5.dp.toPx()
+                    val thickness = 3.dp.toPx()
+                    val thumb = (size.height * rows.count() / total).coerceAtLeast(18.dp.toPx())
+                    val top = (size.height - thumb) * rows.first / (total - rows.count())
+                    drawLine(Color(0xFF34373C),Offset(x,0f),Offset(x,size.height),thickness,StrokeCap.Round)
+                    drawLine(muted,Offset(x,top),Offset(x,top+thumb),thickness,StrokeCap.Round)
                 }
-                if (index == 0 && s.command == QUALITY && item.active && s.height > 0) {
-                    TransportText("${s.height}p",14,color,modifier = Modifier.padding(end = 8.dp))
-                }
-                if (item.active) TransportText("✓", 18, color, true)
             }
         }
+    }
+}
+
+@Composable
+private fun TrackChoiceRow(s: NativeSession, index: Int, languages: Boolean, enlarged: Boolean) {
+    val item = s.options.getOrNull(index) ?: return
+    val focus = s.selection == index
+    val color = if (focus) ink else foreground
+    val rowHeight = if(!languages) 43.dp else if(enlarged) 55.dp else 51.dp
+    val background = when {
+        focus -> foreground
+        languages && item.active -> Color(0xFF243331)
+        else -> Color.Transparent
+    }
+    Row(Modifier.fillMaxWidth().height(rowHeight).highlight(focus)
+        .background(background,RoundedCornerShape(11.dp)).padding(horizontal=12.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            TransportText(item.label,15,color,true)
+            if(item.detail.isNotBlank()) TransportText(item.detail,13,if(focus) ink else muted)
+        }
+        if(index == 0 && s.command == QUALITY && item.active && s.height > 0) {
+            TransportText("${s.height}p",14,color,modifier=Modifier.padding(end=8.dp))
+        }
+        if(item.active) TransportText("✓",18,if(languages && !focus) mint else color,true,Modifier.padding(start=6.dp))
     }
 }
 

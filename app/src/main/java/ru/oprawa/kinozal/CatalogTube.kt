@@ -107,7 +107,8 @@ internal class ChannelCatalog(
     val owner: Film,
     val banner: String,
     private val serviceId: Int,
-    private val tabs: Map<ChannelSection,ListLinkHandler>
+    private val tabs: Map<ChannelSection,ListLinkHandler>,
+    val subscribers: Long
 ) {
     val sections = tabs.keys.toList()
 
@@ -176,7 +177,7 @@ internal fun ChannelInfo.channelCatalog(requested: Film): ChannelCatalog {
         if(handle != null) handles[section] = handle
     }
     if(handles.isEmpty()) throw IOException("Разделы канала недоступны")
-    return ChannelCatalog(owner,banners.imageUrl(),serviceId,handles)
+    return ChannelCatalog(owner,banners.imageUrl(),serviceId,handles,subscriberCount)
 }
 
 internal suspend fun channelDirectory(owner: Film): ChannelCatalog = fromTube {

@@ -94,9 +94,11 @@ fun ListPane(h: HomeState) {
     val selected = h.area == Area.LIST && (h.inChannel || !(h.failure && h.grid().isEmpty()))
     val owners = h.subscriptions
     Column(Modifier.width(CatalogListWidth).fillMaxHeight().clipToBounds()
-        .background(Color(0xff151719)).padding(horizontal=11.dp,vertical=29.dp),
+        .padding(top = if (h.inChannel) ChannelTop.dp else 0.dp)
+        .background(if (h.inChannel) Base else Color(0xff151719))
+        .padding(horizontal=11.dp,vertical=if (h.inChannel) 0.dp else 29.dp),
         verticalArrangement=Arrangement.spacedBy(7.dp)) {
-        Label(when(h.page) {
+        if (!h.inChannel) Label(when(h.page) {
             Page.COLLECTION -> if(h.collection?.kind==Kind.PLAYLIST) "Плейлист" else "Канал"
             else -> h.page.title
         },19,White,true,modifier=Modifier.padding(start=9.dp,bottom=15.dp))
@@ -131,7 +133,6 @@ fun ListPane(h: HomeState) {
             }
             Page.COLLECTION -> h.collection?.let {
                 if(it.kind == Kind.CHANNEL) {
-                    ChannelBrand(h,it)
                     val screen = h.channelScreen
                     if(screen.choosing >= 0) screen.sections.forEachIndexed { index, section ->
                         item(section.label,screen.choosing == index,end=if(screen.section == section) "✓" else "")

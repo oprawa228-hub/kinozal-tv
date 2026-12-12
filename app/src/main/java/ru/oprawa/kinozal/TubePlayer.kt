@@ -15,7 +15,7 @@ import android.os.Build
 @Composable
 internal fun TubePlayer(
     film: Film, library: Library, close: () -> Unit, guide: () -> Unit,
-    switchShort: (Int) -> Boolean
+    recommendationsVisible: Boolean, switchShort: (Int) -> Boolean
 ) = key(film.key) {
     val preferred = if (library.flag("directVideo",false)) TubeRoute.PREFER_DIRECT else TubeRoute.AUTO
     var route by remember { mutableStateOf(preferred) }
@@ -28,8 +28,12 @@ internal fun TubePlayer(
     val source = resolved
     if (source != null) {
         val alternate = source.transport.recovery
+        val renew: (suspend () -> LiveSource)? = if (source.transport.hls != null) {
+            { renewLive(source.film.id) { resolveTube(film,TubeRoute.AUTO,library.qualityCap) } }
+        } else null
         NativePlayer(source.film, library, close, source, { load(preferred) }, switchShort,
-            recover = alternate?.let { { load(it) } }, guide = guide)
+            recover = alternate?.let { { load(it) } }, refreshLive = renew,
+            recommendationsVisible = recommendationsVisible, guide = guide)
     } else {
         DisposableEffect(host) {
             host.onForeground = { visible = true }
@@ -41,6 +45,7 @@ internal fun TubePlayer(
             try {
                 val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap) }
                 ensureActive()
+                if (!visible) return@LaunchedEffect
                 if (result != null) {
                     if(!library.signedIn) report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
                     resolved = result
@@ -51,7 +56,8 @@ internal fun TubePlayer(
                 ensureActive()
                 val reason = tubeFailure(e,Build.VERSION.SDK_INT)
                 if(!library.signedIn) report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
-                failure = reason
+                failure = if (film.live && (e is NoTubeStream || reason == "Это видео сейчас недоступно"))
+                    "Прямой эфир сейчас недоступен" else reason
             }
         }
         RemoteHandler(pause = { visible = false }) { key ->

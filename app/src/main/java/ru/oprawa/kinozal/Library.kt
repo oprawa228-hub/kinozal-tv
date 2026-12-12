@@ -103,6 +103,7 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     val mode get() = SkipMode.entries.getOrNull(prefs.getInt("skip", SkipMode.OFF.ordinal)) ?: SkipMode.OFF
     val marks get() = flag("marks", false)
     val timeout get() = prefs.getInt("timeout",3)
+    val captionSize get() = prefs.getInt("captionSize",1).coerceIn(0,2)
     val readingSize get() = prefs.getInt("readingSize",1).coerceIn(0,2)
     val chatVisible get() = flag("chatVisible",false)
     val chatSize get() = prefs.getInt("chatSize",1).coerceIn(0,2)

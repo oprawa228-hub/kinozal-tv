@@ -36,7 +36,7 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
         SKIP, MARKS, REPEAT, AHEAD -> null
         RESUME, RECORD -> selected
         CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
-        TIMEOUT, QUALITY, DIRECT -> videos.firstOrNull { !it.live && !it.short }
+        TIMEOUT, QUALITY, CAPTION_SIZE, DIRECT -> videos.firstOrNull { !it.live && !it.short }
         else -> videos.firstOrNull { it.channelId == channel && !it.short }
             ?: videos.firstOrNull { !it.short }
     }
@@ -66,7 +66,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
     val mode = if (item == SKIP && cursor != null) SkipMode.entries[cursor] else library.mode
     val timeout = if (item == TIMEOUT && cursor != null) timeouts[cursor] else library.timeout
     val value = when (item) {
-        QUALITY, RANK, CHAT_SIZE, READ_SIZE, REPEAT -> cursor?.let { item.options()[it] } ?: item.value(library)
+        QUALITY, RANK, CAPTION_SIZE, CHAT_SIZE, READ_SIZE, REPEAT -> cursor?.let { item.options()[it] } ?: item.value(library)
         SKIP -> modeLabel(mode)
         TIMEOUT -> timeLabel(timeout)
         PROFILE -> profiles[cursor ?: library.profile]
@@ -146,6 +146,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
                     }
                 }
                 REPEAT, AHEAD -> ShortExample(item, value, library, videos.filter { it.short }.take(2))
+                CAPTION_SIZE -> CaptionExample(cursor ?: library.captionSize)
                 TIMEOUT -> TimerExample(timeout, sample)
                 MARKS, SKIP -> {
                     if (mode != SkipMode.OFF) {
@@ -207,6 +208,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
             TIMEOUT -> "Через сколько секунд плеер скроет панель управления. На паузе панель остаётся."
             SKIP, MARKS -> "Пропускает отмеченные зрителями интеграции в роликах. Без эфиров и рекламы YouTube. " +
                 "Сервису sponsor.ajay.app передаются 4 знака хеша ID. Метки CC BY-NC-SA 4.0."
+            CAPTION_SIZE -> "Язык выбирается в плеере. Если в следующем ролике есть такие субтитры, Кинозал включит их автоматически."
             DIRECT -> "Если ролики не запускаются, попробуйте сначала прямой поток. В нём качество выбирается при запуске, выбор звука и субтитров может быть недоступен. Эфиры продолжат работать через HLS."
             QUALITY -> "Ограничение разрешения при автоматическом выборе качества. Набор дорожек зависит от видео. Ручной выбор действует до закрытия ролика."
             HIDDEN -> "Верните скрытый ролик или канал в рекомендации. Подписки и библиотека не изменятся."

@@ -56,9 +56,12 @@ internal fun SearchView(
     val focus = state.focus
     Column(Modifier.fillMaxSize().background(ink).padding(horizontal = 24.dp, vertical = 23.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(channelName?.let { "Поиск  ·  $it" } ?: if (pinMode) "Найти канал" else "Поиск", maxLines=1, overflow=TextOverflow.Ellipsis, color = light, fontSize = 25.sp,
+            Text(channelName?.let { "Поиск  ·  $it" } ?: if (pinMode) "Найти канал" else "Поиск",
+                modifier = Modifier.weight(1f, fill = false), maxLines=1, overflow=TextOverflow.Ellipsis, color = light, fontSize = 25.sp,
                 fontWeight = FontWeight.Bold, lineHeight = 32.sp)
-            if (notice != null) Text(notice, Modifier.padding(start = 24.dp), color = soft, fontSize = 15.sp)
+            if (notice != null) Text(notice, Modifier.widthIn(max = 570.dp).padding(start = 24.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, color = soft, fontSize = 15.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(17.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

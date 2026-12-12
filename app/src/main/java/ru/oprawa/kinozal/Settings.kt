@@ -23,6 +23,7 @@ internal enum class Setting(val title: String) {
     CLOCK("Часы"), MOTION("Переходы"), SECTIONS("Разделы меню"), PINS("Закреплённые каналы"),
     HIDDEN("Скрытые видео и каналы"), LARGE("Крупный текст"),
     RESUME("Продолжать просмотр"), TIMEOUT("Скрывать панель"), QUALITY("Качество видео"), DIRECT("Прямой поток"),
+    CAPTION_SIZE("Размер субтитров"),
     READ_SIZE("Текст комментариев"), READ_AVATARS("Аватары"), RANK("Порядок комментариев"),
     CHAT("Показывать чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары"),
     REPEAT("После окончания"), AHEAD("Загружать обложку"),
@@ -36,7 +37,7 @@ internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     ACCOUNT(Setting.ACCOUNT.title, Setting.ACCOUNT),
     SPONSOR("SponsorBlock", SKIP, MARKS),
     HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
-    PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, DIRECT),
+    PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, CAPTION_SIZE, DIRECT),
     READING("Чтение", READ_SIZE, READ_AVATARS, RANK),
     LIVE("Трансляции", CHAT, CHAT_SIZE, CHAT_ICONS),
     SHORTS("Shorts", REPEAT, AHEAD),
@@ -76,6 +77,7 @@ internal fun Setting.value(library: Library): String {
         QUALITY -> qualityName(library.qualityCap)
         HIDDEN -> (library.list("hidden").size + library.list("excluded").size).toString()
         LARGE -> if(library.flag("bigText",false)) "115%" else "100%"
+        CAPTION_SIZE -> sizeOptions[library.captionSize]
         READ_SIZE -> sizeOptions[library.readingSize]
         READ_AVATARS -> on(library.flag("discussionAvatars"))
         RANK -> if(library.flag("rankComments",false)) "Порядок YouTube" else "По дате"
@@ -99,7 +101,7 @@ internal fun Setting.value(library: Library): String {
 internal fun Setting.options(): List<String> = when (this) {
     PROFILE -> profiles
     QUALITY -> qualityHeights.map(::qualityName)
-    CHAT_SIZE, READ_SIZE -> sizeOptions
+    CAPTION_SIZE, CHAT_SIZE, READ_SIZE -> sizeOptions
     RANK -> listOf("По дате","Порядок YouTube")
     REPEAT -> listOf("Следующий","Повтор")
     TIMEOUT -> timeouts.map(::timeLabel)
@@ -179,6 +181,7 @@ internal fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit,
             SKIP -> save("skip", SkipMode.entries[cursor].ordinal)
             QUALITY -> save("qualityCap",qualityHeights[cursor])
             CHAT_SIZE -> save("chatSize",cursor)
+            CAPTION_SIZE -> save("captionSize",cursor)
             READ_SIZE -> save("readingSize",cursor)
             RANK -> save("rankComments",cursor == 1)
             REPEAT -> save("shortRepeat",cursor == 1)
@@ -311,7 +314,7 @@ private fun SettingsRow(title: String, item: Setting, active: Boolean, value: St
         HIDDEN -> Icons.Default.Lock
         CHAT, CHAT_SIZE, CHAT_ICONS, READ_SIZE, READ_AVATARS, RANK -> Icons.AutoMirrored.Filled.List
         REPEAT, AHEAD -> Icons.Default.PlayArrow
-        UPDATE, QUALITY, DIRECT, LARGE, TIMEOUT -> Icons.Default.Settings
+        UPDATE, QUALITY, CAPTION_SIZE, DIRECT, LARGE, TIMEOUT -> Icons.Default.Settings
     }
     val tint = if (active) Base else White
     Row(Modifier.fillMaxWidth().height(46.dp).highlight(active)
