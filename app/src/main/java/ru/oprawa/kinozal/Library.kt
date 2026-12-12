@@ -1,0 +1,152 @@
+package ru.oprawa.kinozal
+
+import android.content.Context
+import androidx.compose.runtime.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class Kind { VIDEO, CHANNEL, PLAYLIST }
+
+data class Film(
+    val id: String, val title: String, val author: String, val live: Boolean = false,
+    val youtube: Boolean = true, val length: Long = 0, val thumb: String = "",
+    val channelId: String = "", val kind: Kind = Kind.VIDEO, val info: String = "",
+    val published: Long = 0, val short: Boolean = false, val stream: String = ""
+) {
+    val key get() = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
+    fun channel(): Film? = when {
+        kind == Kind.CHANNEL -> this
+        channelId.isBlank() -> null
+        else -> Film(channelId, author, author, kind = Kind.CHANNEL)
+    }
+}
+
+val beast = Film("0e3GPea1Tyg","$456,000 Squid Game In Real Life!","MrBeast", length = 1541241,
+    channelId = "UCX6OQ3DkcsbYNE6H8uQQuVA")
+val lofi = Film("4t4AQ15yj1M","christmas lofi radio 🎄 cozy ambience to relax to","Lofi Girl",true,
+    channelId = "UCSJ4gkVC6NrvII8umztf0Ow")
+val nasa = Film("zY-ep8L9KGQ","Live Video from the International Space Station (Official NASA Stream)","NASA",true,
+    channelId = "UCLA_DiR1FfKNvjuUpBHmylQ")
+val games = Film("lnbauMvIlVE","Когда выйдут Twin Mirror, Amnesia: Rebirth и Ghostrunner, 2-й сезон Fallout 76, анонс EA Desktop…","StopGame",channelId="UCq7JZ8ATgQWeu6sDM1czjhg")
+val google = Film("M7lc1UVf-VE","YouTube Developers Live: Embedded Web Player Customization","Google for Developers",channelId="UC_x5XG1OV2P6uZZ5FSM9Ttw")
+val featured = listOf(nasa, beast, lofi, games, google)
+// Keep the fixtures out of LibraryKt's static initializer so release shrinking can discard them.
+private object DebugFilms {
+    val iceland = Film("iceland","Исландия. Деттифосс","Jason Eppink", youtube = false, length = 29575,
+        info = "Контрольное видео · H.264 / AAC · 720p")
+    val controls = listOf(
+        iceland,
+        iceland.copy(id = "segment-test", title = "Пропуск и возврат", author = "Тестовые интервалы", info = "Искусственные метки · 0:05–0:12 и 0:20–0:24"),
+        Film("mux", "Big Buck Bunny", "Mux · контрольный HLS", youtube = false, stream = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
+        Film("live","Тестовый эфир HLS","Unified Streaming",true,false,stream = "https://demo.unified-streaming.com/k8s/live/stable/live.isml/.m3u8"),
+        Film("fmDvykGJqhs", "KDE is firing on all cylinders", "The Linux Experiment · PeerTube", youtube = false,
+            length = 1821233L, thumb = "https://tilvids.com/lazy-static/thumbnails/caf5360a-0295-4f0e-9797-0e8337625e36.jpg",
+            info = "CC BY-SA · https://tilvids.com/videos/watch/4fba6221-c3e3-49c1-adf8-2202e47f9691",
+            stream = "https://tilvids.com/static/streaming-playlists/hls/4fba6221-c3e3-49c1-adf8-2202e47f9691/3a50de5f-a558-44ee-9e14-92abe9633d03-master.m3u8"),
+        Film("5npl2KCt2ok", "Mastodon, Peertube, Pixelfed", "The Linux Experiment · PeerTube", youtube = false,
+            length = 941401L, thumb = "https://tilvids.com/lazy-static/thumbnails/d7c59681-86bd-4cc6-86de-8bbfb8de09fc.jpg",
+            info = "Публикация автора · https://tilvids.com/w/gDWVaqerFypYu6y1XjdoM3",
+            stream = "https://tilvids.com/static/streaming-playlists/hls/7ec57164-aef3-4861-a33b-61dd7629faac/0c15cb93-7487-4df0-b0af-847e8add8dbd-master.m3u8"),
+        beast, nasa, google, games, lofi
+    )
+}
+internal val iceland get() = DebugFilms.iceland
+internal val controls get() = DebugFilms.controls
+internal val playerChecks = if (BuildConfig.DEBUG && BuildConfig.LOCAL_SAMPLES) controls else emptyList()
+
+internal fun encodeFilms(items: List<Film>): String = JSONArray().apply {
+    items.forEach { f ->
+        put(JSONObject().put("id",f.id).put("title",f.title).put("author",f.author).put("live",f.live)
+            .put("yt",f.youtube).put("length",f.length).put("thumb",f.thumb).put("channel",f.channelId)
+            .put("kind",f.kind.name).put("info",f.info.take(5000)).put("date",f.published).put("short",f.short))
+    }
+}.toString()
+
+internal fun decodeFilms(raw: String, allowedMedia: List<Film> = controls): List<Film> {
+    val entries = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return buildList {
+        for(i in 0 until entries.length()) {
+            val obj = entries.optJSONObject(i) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+            if (!obj.optBoolean("yt",true)) {
+                allowedMedia.find { !it.youtube && it.id == id }?.let { add(it) }
+                continue
+            }
+            val kind = Kind.entries.find { it.name == obj.optString("kind") } ?: continue
+            add(Film(id,obj.optString("title"),obj.optString("author"),obj.optBoolean("live"),
+                true,obj.optLong("length"),obj.optString("thumb"),obj.optString("channel"),kind,
+                obj.optString("info"),obj.optLong("date"),obj.optBoolean("short")))
+        }
+    }.distinctBy { it.key }
+}
+
+fun resumePoint(pos: Long, length: Long, ended: Boolean): Long =
+    if (ended || pos <= 0 || pos >= length - 1000) 0L else pos
+
+class Library(context: Context, val profile: Int = 0) {
+    internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
+    val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)
+    var revision by mutableIntStateOf(0)
+        private set
+    fun refreshSettings() { revision++ }
+    fun flag(key: String, default: Boolean = true): Boolean {
+        revision
+        return prefs.getBoolean(key, default)
+    }
+    fun set(key: String, value: Boolean) { prefs.edit().putBoolean(key,value).apply(); revision++ }
+    fun set(key: String, value: Int) { prefs.edit().putInt(key,value).apply(); revision++ }
+    val mode get() = SkipMode.entries.getOrNull(prefs.getInt("skip", SkipMode.OFF.ordinal)) ?: SkipMode.OFF
+    val marks get() = flag("marks", false)
+    val timeout get() = prefs.getInt("timeout",3)
+    val readingSize get() = prefs.getInt("readingSize",1).coerceIn(0,2)
+    val chatVisible get() = flag("chatVisible",false)
+    val chatSize get() = prefs.getInt("chatSize",1).coerceIn(0,2)
+    val chatAvatars get() = flag("chatAvatars", true)
+    val qualityCap get() = prefs.getInt("qualityCap",0).takeIf { it in qualityHeights } ?: 0
+    val resume get() = flag("resume")
+    private val cache = mutableStateMapOf<String,List<Film>>()
+    // Apply the same media policy to every profile, without rewriting stored data on read.
+    fun list(key: String) = cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
+        .also { cache[key] = it }
+    fun replace(key: String, films: List<Film>) {
+        val unique = (if (BuildConfig.DEBUG) films else films.filter { it.youtube }).distinctBy { it.key }
+        prefs.edit().putString(key,encodeFilms(unique)).apply()
+        cache[key] = unique
+        revision++
+    }
+    fun has(key: String, film: Film) = list(key).any { it.key == film.key }
+    fun isPinned(id: String) = list("pins").any { it.id == id }
+    fun toggle(key: String, film: Film) {
+        val items = list(key)
+        replace(key, if (has(key,film)) items.filterNot { it.key == film.key } else listOf(film) + items)
+        if(key == "history") restart(film)
+    }
+    fun pin(film: Film) {
+        if (film.kind == Kind.CHANNEL && !isPinned(film.id)) replace("pins",list("pins") + film)
+    }
+    fun watched(film: Film) {
+        if (flag("record") && film.kind == Kind.VIDEO) {
+            val previous = list("history").filterNot { it.key == film.key }
+            previous.drop(149).forEach { restart(it) }
+            replace("history", listOf(film) + previous.take(149))
+        }
+    }
+    fun clearHistory() {
+        list("history").forEach { restart(it) }
+        replace("history",emptyList())
+    }
+    fun restart(film: Film) {
+        prefs.edit().remove("pos/" + film.key).remove("len/" + film.key).apply()
+        revision++
+    }
+    fun start(film: Film): Long = if (film.live || !resume || !flag("record")) 0 else prefs.getLong("pos/" + film.key,0)
+    fun duration(film: Film) = prefs.getLong("len/" + film.key,film.length)
+    fun save(film: Film, pos: Long, length: Long, ended: Boolean = false) {
+        if (film.live || length <= 0 || pos < 0 || !resume || !flag("record")) return
+        prefs.edit().putLong("pos/" + film.key,resumePoint(pos,length,ended))
+            .putLong("len/" + film.key,length).apply()
+    }
+    fun unfinished() = list("history").firstOrNull {
+        it.youtube && !it.short && !it.live && start(it) > 0 && start(it) < duration(it)*.96
+    }
+}

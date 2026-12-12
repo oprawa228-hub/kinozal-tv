@@ -1,0 +1,133 @@
+package ru.oprawa.kinozal
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
+
+private val RailBg = Color(0xff101113)
+@Composable
+private fun Glyph(page: Page, tint: Color) {
+    val icon = when(page) {
+        Page.SEARCH -> Icons.Outlined.Search
+        Page.HOME -> Icons.Outlined.Home
+        Page.SETTINGS -> Icons.Outlined.Settings
+        Page.TEST -> if (BuildConfig.DEBUG) Icons.Outlined.PlayArrow else return
+        else -> null
+    }
+    if(icon != null) Icon(icon,page.title,Modifier.size(23.dp),tint=tint)
+    else Canvas(Modifier.size(19.dp)) {
+        val w = size.width
+        val s = w * .074f
+        fun bar(x: Float,y: Float, x2: Float,y2: Float) = drawLine(tint,Offset(w*x,w*y),Offset(w*x2,w*y2),s,StrokeCap.Round)
+        when(page) {
+            Page.SUBS -> {
+                drawRoundRect(tint,Offset(s,s*1.6f),Size(w-2*s,w*.63f),CornerRadius(3f),Stroke(s))
+                drawPath(Path().apply { moveTo(w*.43f,w*.27f); lineTo(w*.68f,w*.435f); lineTo(w*.43f,w*.59f); close() },tint)
+                bar(.3f,.93f,.7f,.93f)
+            }
+            Page.LIBRARY -> {
+                listOf(.12f,.32f,.52f).forEach { bar(it,.14f,it,.88f) }
+                bar(.7f,.2f,.9f,.85f)
+            }
+            else -> {
+                drawRoundRect(tint,Offset(s,w*.3f),Size(w-2*s,w*.6f),CornerRadius(4f),Stroke(s))
+                bar(.08f,.51f,.91f,.51f)
+                bar(.08f,.28f,.83f,.07f)
+            }
+        }
+    }
+}
+
+@Composable
+fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
+         pins: List<Film> = h.pins, cursor: Int = h.cursor) {
+    val first = (cursor - entries.size - 2).coerceIn(0,(pins.size - 3).coerceAtLeast(0))
+    val rows = entries.size
+    val space = if(rows>5) 43 else 47
+    Box(Modifier.width(if(expanded) 265.dp else 67.dp).fillMaxHeight().background(if(expanded) Color(0xff131517) else RailBg)) {
+        @Composable fun line(page: Page?, index: Int, top: Int, channel: Film? = null) {
+            val selected = (page == h.page) || (channel != null && h.page == Page.COLLECTION && h.collection?.id == channel.id)
+            val focus = expanded && index == cursor
+            val color = if(focus) Base else if(selected) White else Muted
+            Box(Modifier.offset(y=top.dp).height(41.dp).fillMaxWidth(),contentAlignment=Alignment.CenterStart) {
+                if(selected && !expanded) Box(Modifier.padding(start=4.dp).size(3.dp,18.dp).background(White,CircleShape))
+                Row(Modifier.padding(horizontal=13.dp).fillMaxSize().highlight(focus)
+                    .background(if(focus) White else if(selected && !expanded) Panel else Color.Transparent, Corner),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.width(41.dp),contentAlignment=Alignment.Center) {
+                        if(channel != null) Avatar(channel) else Glyph(page!!,color)
+                    }
+                    if(expanded) Label(channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
+                }
+            }
+        }
+        entries.forEachIndexed { index, page -> line(page,index,24+space*index) }
+        val cap = 24+space*rows
+        if(pins.isNotEmpty()) {
+            Box(Modifier.padding(start=19.dp,top=(cap+14).dp).size(28.dp,1.dp).background(Panel))
+            if(expanded) Label("Закреплённые",13,Muted,modifier=Modifier.padding(start=65.dp,top=(cap+5).dp))
+            pins.drop(first).take(3).forEachIndexed { i,film -> line(null,rows+first+i,cap+33+i*44,film) }
+        }
+        line(Page.SETTINGS,entries.size+pins.size,476)
+    }
+}
+
+@Composable
+fun ListPane(h: HomeState) {
+    val lib = h.lib
+    val selected = h.area == Area.LIST && !(h.failure && h.grid().isEmpty())
+    val owners = h.subscriptions
+    Column(Modifier.width(198.dp).fillMaxHeight().background(Color(0xff151719)).padding(horizontal=11.dp,vertical=29.dp),
+        verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        Label(when(h.page) {
+            Page.COLLECTION -> if(h.collection?.kind==Kind.PLAYLIST) "Плейлист" else "Канал"
+            else -> h.page.title
+        },19,White,true,modifier=Modifier.padding(start=9.dp,bottom=15.dp))
+        @Composable fun item(title: String, on: Boolean, owner: Film? = null, end: String = "") {
+            val lit = on && selected
+            Row(Modifier.fillMaxWidth().height(45.dp).highlight(lit)
+                .background(if(lit) White else if(on) Panel else Color.Transparent,Corner)
+                .padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(owner != null) {
+                    Avatar(owner,24)
+                    Spacer(Modifier.width(9.dp))
+                }
+                Label(title,15,if(lit) Base else White,modifier=Modifier.weight(1f))
+                if(end.isNotEmpty()) Label(end,13,if(lit) Panel else Muted,modifier=Modifier.padding(start=5.dp))
+            }
+        }
+        when(h.page) {
+            Page.LIBRARY -> shelves.entries.forEachIndexed { i, entry ->
+                item(entry.value,h.shelf==i,end=lib.list(entry.key).size.toString())
+            }
+            Page.SUBS -> {
+                if(owners.isNotEmpty()) item("Все каналы",h.listIndex==0 && h.channel!="+")
+                val first = (h.listIndex-5).coerceIn(0,(owners.size-6).coerceAtLeast(0))
+                owners.drop(first).take(6).forEach { item(it.title,it.id==h.channel,it,if(lib.isPinned(it.id)) "✓" else "") }
+                item("+  Найти канал",owners.isEmpty() || h.channel=="+")
+            }
+            Page.COLLECTION -> h.collection?.let {
+                if(it.kind == Kind.CHANNEL) {
+                    Avatar(it,53)
+                    Label(it.title,16,bold=true,lines=2)
+                    item(if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться",h.collectionAction == 0)
+                    if(h.grid().isNotEmpty()) {
+                        item("Поиск по каналу",h.collectionAction == 1)
+                        item(if(h.oldest) "От старых ↓" else "От новых ↓",h.collectionAction == 2)
+                    }
+                } else item("Видео",true)
+            }
+            else -> Unit
+        }
+    }
+}

@@ -1,0 +1,571 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package ru.oprawa.kinozal
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.*
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import ru.oprawa.kinozal.NativeAction.*
+
+@Composable
+internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
+        tube: TubePlayback? = null, reload: (() -> Unit)? = null,
+        switchShort: (Int) -> Boolean = { false }, guide: () -> Unit) {
+    val context = LocalContext.current
+    val session = remember(film, library, tube) { NativeSession(context, film, library, tube) }
+    if (tube != null && !film.live) BindTubeFrames(session, tube.frames)
+    val host = androidx.activity.compose.LocalActivity.current as MainActivity
+    var visible by remember { mutableStateOf(true) }
+    val chat = remember(session) { ChatPanelState(library) }
+    val hasChat = film.live && !tube?.chatToken.isNullOrEmpty()
+    val showChat = hasChat && chat.hasPanel && session.panel == NativePanel.HIDDEN && session.error == null
+    if (hasChat) ChatSubscription(chat,film.id,tube.chatToken.orEmpty(), visible && session.error == null && !session.ended)
+    val next by rememberUpdatedState(switchShort)
+    LaunchedEffect(session.ended, visible, session.panel) {
+        if (film.short && session.ended && visible && session.panel == NativePanel.HIDDEN) {
+            if (library.flag("shortRepeat",false)) session.handle(Remote.PLAY,close,guide)
+            else if (!next(1)) session.panel = NativePanel.BAR
+        }
+    }
+    if (film.short && session.panel == NativePanel.HIDDEN && session.error == null) {
+        DisposableEffect(session) {
+            var fast = false
+            host.shortSpeed = { hold ->
+                fast = hold
+                session.player.setPlaybackSpeed(if (hold) 2f else session.speed)
+                report("Media3 shortSpeed=" + session.player.playbackParameters.speed)
+            }
+            onDispose {
+                if (fast && !session.disposed) session.player.setPlaybackSpeed(session.speed)
+                host.shortSpeed = null
+            }
+        }
+    }
+    val raw = rememberSponsor(film, library)
+    // Never use a catalogue duration, especially for adaptive streams with changing windows.
+    val segments = remember(raw, session.duration) { normalize(raw, session.duration) }
+    val latest by rememberUpdatedState(segments)
+    DisposableEffect(session) {
+        host.onForeground = { visible = true }
+        session.open()
+        onDispose { host.onForeground = {}; session.release() }
+    }
+    LaunchedEffect(session) {
+        while (isActive) {
+            session.tick(latest)
+            delay(if (latest.isNotEmpty()) 90L else 200L)
+        }
+    }
+    val peer = remember(film.stream) { discussionPeerId(film) }
+    if (peer != null) {
+        LaunchedEffect(session) {
+            val text = peerDescription(peer)
+            if (text.isNotBlank()) {
+                session.description = listOf(film.info, text).filter { it.isNotBlank() }.joinToString("\n\n")
+                session.chapters = parseChapters(text,film.length)
+                report("Media3 chapters=${session.chapters.size}")
+            }
+        }
+        if (session.wantPreviews) LaunchedEffect(session) {
+            session.board = peerBoard(peer)
+            report("Media3 previews=${session.board != null}")
+        }
+    }
+    LaunchedEffect(session, session.firstInput) {
+        val input = session.firstInput
+        if (input != 0L) {
+            withFrameNanos {
+                report("Media3 firstKeyToFrameCallbackMs=${clockMs() - input}")
+            }
+        }
+    }
+    RemoteHandler(pause = { visible = false; session.suspendPlayback() }) { key ->
+        when {
+            session.error != null && key == Remote.OK && reload != null -> reload()
+            showChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
+            hasChat && key == Remote.HOLD -> { session.panel = NativePanel.HIDDEN; chat.showControls() }
+            film.short && session.panel in listOf(NativePanel.HIDDEN,NativePanel.BAR) &&
+                key in listOf(Remote.UP,Remote.DOWN) -> {
+                if (!switchShort(if(key == Remote.DOWN) 1 else -1)) session.boundary(key)
+            }
+            film.short && session.panel == NativePanel.HIDDEN && key in listOf(Remote.LEFT,Remote.RIGHT) ->
+                session.stepShort(if(key == Remote.RIGHT) 3000 else -3000)
+            else -> session.handle(key,close,guide)
+        }
+    }
+    Row(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+        if (film.short) Poster(film,Modifier.matchParentSize().alpha(.2f).blur(26.dp))
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    isFocusable = false
+                    player = session.player
+                }
+            },
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(if (session.reading) .59f else 1f),
+            onRelease = { it.player = null },
+            update = { view ->
+                view.player = session.player
+                view.subtitleView?.setBottomPaddingFraction(when (session.panel) {
+                    NativePanel.BAR -> .41f
+                    NativePanel.SEEK -> .18f
+                    NativePanel.CHAPTERS -> .40f
+                    else -> .08f
+                })
+            }
+        )
+        if (session.dim) Box(Modifier.fillMaxSize().background(Color.Black.copy(.55f)))
+        NativeOverlay(session, if (library.marks) segments else emptyList())
+        }
+        if (showChat) ChatSide(chat,library)
+    }
+}
+
+internal enum class NativePanel { HIDDEN, BAR, SEEK, CHOICES, INFO, CHAPTERS, DISCUSSION }
+
+internal class NativeSession(context: Context, val film: Film, private val library: Library,
+    tube: TubePlayback? = null) : Player.Listener {
+    var disposed = false
+        private set
+    val player = ExoPlayer.Builder(context.applicationContext)
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+    private val source = MediaItem.Builder().setMediaId(film.id)
+        .setUri(tube?.manifest ?: film.stream.ifBlank { "android.resource://${context.packageName}/raw/iceland" })
+        .apply { if (tube != null) setMimeType(MimeTypes.APPLICATION_M3U8) }
+        .build()
+    private var started = clockMs()
+    private var lastSave = started
+    private var lastInput = started
+    private var firstFrame = false
+    private var firstAudio = false
+    private var ready = false
+    var firstInput by mutableLongStateOf(0L)
+        private set
+    private var skip = SkipSession(film.live, library.mode)
+    private var undoTarget: Long? = null
+    private var previousTracks: TrackSelectionParameters? = null
+    private var rollbackUntil = 0L
+    private var previousQuality: TrackSelectionOverride? = null
+    private var quality: TrackSelectionOverride? = null
+    private var tracks = Tracks.EMPTY
+    private var messageUntil = 0L
+    private var bufferingSince = started
+    var buffering by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var message by mutableStateOf<String?>(null)
+    var panel by mutableStateOf(NativePanel.HIDDEN)
+    val reading get() = panel == NativePanel.INFO || panel == NativePanel.DISCUSSION
+    var command by mutableStateOf(PLAY)
+    var actions by mutableStateOf(listOf(PLAY))
+    var options by mutableStateOf(emptyList<NativeOption>())
+    var selection by mutableIntStateOf(0)
+    var duration by mutableLongStateOf(0L)
+    var position by mutableLongStateOf(0L)
+    var cursor by mutableLongStateOf(0L)
+    var liveDelay by mutableLongStateOf(0L)
+    var live by mutableStateOf(film.live)
+    var playing by mutableStateOf(true)
+    val saved get() = library.has("saved", film)
+    var dim by mutableStateOf(false)
+    var ended by mutableStateOf(false)
+    var height by mutableIntStateOf(0)
+    var speed by mutableFloatStateOf(1f)
+    var notice by mutableStateOf<Segment?>(null)
+    var canUndo by mutableStateOf(false)
+    val noticeDuration get() = skip.noticeDuration(position)
+    var infoScroll by mutableIntStateOf(0)
+    var infoMax = 0
+    var infoStep = 1
+    var description by mutableStateOf(film.info)
+    var chapters by mutableStateOf(tube?.chapters.orEmpty())
+    var chapter by mutableIntStateOf(0)
+    var wantPreviews by mutableStateOf(false)
+    var board by mutableStateOf<ChapterBoard?>(null)
+
+    fun currentChapter(at: Long = position) = chapters.indexOfLast { it.start <= at }
+
+    private val audio = object : AnalyticsListener {
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+            if (firstAudio) return
+            firstAudio = true
+            report("Media3 audioAdvancingMs=${clockMs() - started} mime=${player.audioFormat?.sampleMimeType}")
+        }
+    }
+
+    fun open() {
+        player.addListener(this)
+        player.addAnalyticsListener(audio)
+        val start = if (film.live || film.id == "segment-test") C.TIME_UNSET else library.start(film)
+        val cap = library.qualityCap
+        if(cap > 0) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(Int.MAX_VALUE, cap).build()
+            report("Media3 preferredHeight=$cap")
+        }
+        player.setMediaItem(source, start)
+        report("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
+        player.prepare()
+        player.play()
+    }
+
+    override fun onRenderedFirstFrame() {
+        if (firstFrame || player.currentMediaItem?.mediaId != film.id) return
+        firstFrame = true
+        library.watched(film)
+        report("Media3 firstFrameMs=${clockMs() - started} position=${player.currentPosition} duration=${player.duration} live=${player.isCurrentMediaItemLive}")
+    }
+
+    override fun onVideoSizeChanged(videoSize: VideoSize) {
+        height = videoSize.height
+        if (height > 0) report("Media3 output=${videoSize.width}x$height position=${player.currentPosition}")
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+        this.tracks = tracks
+        updateActions()
+        report("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} text=${choices(CAPTIONS).size}")
+    }
+
+    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        val nowLive = film.live || player.isCurrentMediaItemLive
+        val hasEdge = nowLive && player.isCurrentMediaItemSeekable
+        if (nowLive != live || hasEdge != (EDGE in actions)) updateActions()
+    }
+
+    private fun updateActions() {
+        live = film.live || player.isCurrentMediaItemLive
+        actions = buildList {
+            if (film.short) add(SAVE)
+            add(if (live) DIM else DETAILS)
+            if (!live && canDiscuss(film)) add(COMMENTS)
+            if (live && player.isCurrentMediaItemSeekable) add(EDGE)
+            add(PLAY)
+            if (choices(QUALITY).isNotEmpty()) add(QUALITY)
+            if (!live) add(SPEED)
+            if (choices(CAPTIONS).isNotEmpty()) add(CAPTIONS)
+            if (choices(AUDIO).isNotEmpty()) add(AUDIO)
+        }
+        if (command !in actions) {
+            command = PLAY
+            if (panel == NativePanel.CHOICES) panel = NativePanel.BAR
+        } else if (panel == NativePanel.CHOICES) {
+            options = choices(command)
+            selection = selection.coerceIn(0, options.lastIndex.coerceAtLeast(0))
+        }
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        ended = playbackState == Player.STATE_ENDED
+        playing = player.playWhenReady && !ended
+        if (playbackState == Player.STATE_BUFFERING) bufferingSince = clockMs()
+        if (!ready && playbackState == Player.STATE_READY) {
+            ready = true
+            report("Media3 readyMs=${clockMs() - started} seekable=${player.isCurrentMediaItemSeekable}")
+        }
+        if (ended) {
+            save()
+            report("Media3 ended position=${player.currentPosition}")
+        }
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        playing = playWhenReady && !ended
+        if (!playWhenReady) save()
+        report("Media3 playWhenReady=$playWhenReady position=${player.currentPosition}")
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        report("Media3 error=${error.errorCodeName} elapsedMs=${clockMs() - started}")
+        skip.dismiss()
+        val previous = previousTracks
+        previousTracks = null
+        if (previous != null && clockMs() < rollbackUntil) {
+            player.trackSelectionParameters = previous
+            quality = previousQuality
+            notifyUser("Дорожка недоступна. Возвращаем прежнюю")
+            player.prepare()
+            return
+        }
+        this.error = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Нет соединения с источником"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Источник не ответил вовремя"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Сервер отклонил запрос видео"
+            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> "Фрагмент больше не доступен в эфире"
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "Устройство не может воспроизвести этот формат"
+            else -> "Не получилось воспроизвести видео"
+        }
+        panel = NativePanel.HIDDEN
+    }
+
+    private fun save() {
+        if (firstFrame && !live && film.id != "segment-test") {
+            library.save(film, player.currentPosition, player.duration, ended)
+        }
+        lastSave = clockMs()
+    }
+
+    fun suspendPlayback() {
+        player.pause()
+        save()
+    }
+
+    fun release() {
+        disposed = true
+        save()
+        report("Media3 release position=${player.currentPosition} frame=$firstFrame")
+        player.removeListener(this)
+        player.removeAnalyticsListener(audio)
+        player.release()
+    }
+
+    private fun notifyUser(text: String) {
+        message = text
+        messageUntil = clockMs() + 2000
+    }
+
+    fun tick(segments: List<Segment>) {
+        val now = clockMs()
+        position = player.currentPosition.coerceAtLeast(0)
+        duration = player.duration.coerceAtLeast(0)
+        val isReady = player.playbackState == Player.STATE_READY
+        buffering = player.playbackState == Player.STATE_BUFFERING && now - bufferingSince > 500
+        if (live) liveDelay = player.currentLiveOffset.coerceAtLeast(0)
+        if (message != null && now > messageUntil) message = null
+        if (player.isPlaying && now - lastSave >= 3000) save()
+        val timeout = library.timeout
+        if (timeout > 0 && panel == NativePanel.BAR && playing && now - lastInput >= timeout * 1000L) {
+            panel = NativePanel.HIDDEN
+        }
+        if (live || error != null || !firstFrame) return
+        if (skip.update(position, isReady || ended, now)) {
+            report("SponsorBlock seekConfirmed position=$position")
+        }
+        undoTarget?.let { target ->
+            if (isReady && position in target..(target + 1500)) {
+                report("SponsorBlock undoConfirmed position=$position")
+                undoTarget = null
+            }
+        }
+        if (player.isPlaying && panel != NativePanel.SEEK) {
+            skip.enter(position, segments, now, player.isCurrentMediaItemSeekable)?.let { skipTo(position,it) }
+        }
+        notice = skip.skipped ?: skip.offer
+        canUndo = skip.skipped != null
+    }
+
+    private fun skipTo(from: Long, target: Long) {
+        report("SponsorBlock skip id=${film.id} from=$from to=$target skippedMs=${target - from}")
+        player.seekTo(target)
+    }
+
+    private fun acceptNotice() {
+        val now = clockMs()
+        if (canUndo) {
+            skip.undo(now)?.let { target ->
+                report("SponsorBlock undo from=${player.currentPosition} to=$target")
+                undoTarget = target
+                player.seekTo(target)
+            }
+        } else if (player.isCurrentMediaItemSeekable) {
+            val from = player.currentPosition
+            skip.accept(from, now)?.let { skipTo(from,it) }
+        }
+        notice = null
+    }
+
+    private fun choices(action: NativeAction) = nativeOptions(action, tracks, quality, speed)
+
+    private fun choose(option: NativeOption) {
+        if (command == SPEED) {
+            speed = option.speed
+            player.setPlaybackSpeed(speed)
+        } else {
+            val type = command.type
+            previousTracks = player.trackSelectionParameters
+            previousQuality = quality
+            rollbackUntil = clockMs() + 10000
+            val change = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(type)
+                .setTrackTypeDisabled(type, command == CAPTIONS && option.override == null)
+            if(command == QUALITY) {
+                val cap = if(option.override == null) library.qualityCap else 0
+                change.setMaxVideoSize(Int.MAX_VALUE,if(cap > 0) cap else Int.MAX_VALUE)
+            }
+            option.override?.let { change.setOverrideForType(it) }
+            player.trackSelectionParameters = change.build()
+            if (command == QUALITY) {
+                quality = option.override
+                notifyUser("Переход на ${option.label}")
+            }
+        }
+        report("Media3 choice=$command value=${option.label} position=${player.currentPosition} play=$playing")
+        panel = NativePanel.BAR
+    }
+
+    private fun play() {
+        if (ended) {
+            skip = SkipSession(live, library.mode)
+            notice = null
+            player.seekToDefaultPosition()
+        }
+        player.play()
+    }
+
+    fun boundary(key: Remote) = notifyUser(if(key == Remote.UP) "Первый ролик" else "Конец подборки")
+    fun stepShort(delta: Long) {
+        if (duration > 0 && player.isCurrentMediaItemSeekable) seekTo(player.currentPosition + delta)
+    }
+
+    private fun seek() {
+        if (!player.isCurrentMediaItemSeekable || duration <= 0) return
+        cursor = player.currentPosition
+        wantPreviews = true
+        panel = NativePanel.SEEK
+    }
+
+    private fun seekTo(time: Long) {
+        skip.dismiss()
+        notice = null
+        undoTarget = null
+        report("Media3 manualSeek from=${player.currentPosition} to=$time")
+        player.seekTo(time.coerceIn(0, duration))
+        panel = NativePanel.HIDDEN
+    }
+
+    private fun execute() {
+        when (command) {
+            PLAY -> if (playing) player.pause() else play()
+            EDGE -> {
+                player.seekToDefaultPosition()
+                player.play()
+                panel = NativePanel.HIDDEN
+                report("Media3 returnLive position=${player.currentPosition}")
+            }
+            SAVE -> library.toggle("saved", film)
+            DIM -> dim = !dim
+            COMMENTS -> panel = NativePanel.DISCUSSION
+            DETAILS -> {
+                infoScroll = 0
+                panel = NativePanel.INFO
+            }
+            else -> {
+                options = choices(command)
+                selection = options.indexOfFirst { it.active }.coerceAtLeast(0)
+                if (options.isNotEmpty()) panel = NativePanel.CHOICES
+            }
+        }
+    }
+
+    private fun move(delta: Int) {
+        val index = actions.indexOf(command)
+        command = actions[(index + delta).coerceIn(0, actions.lastIndex)]
+        panel = NativePanel.BAR
+    }
+
+    fun handle(key: Remote, close: () -> Unit, guide: () -> Unit) {
+        lastInput = clockMs()
+        if (firstInput == 0L) {
+            firstInput = lastInput
+            report("Media3 firstKey=$key elapsedMs=${lastInput - started}")
+        }
+        if (error != null) {
+            if (key == Remote.BACK) close()
+            if (key == Remote.OK) {
+                started = clockMs()
+                error = null
+                if (live) player.seekToDefaultPosition()
+                player.prepare()
+                player.play()
+            }
+            return
+        }
+        when (key) {
+            Remote.PAUSE -> return player.pause()
+            Remote.PLAY -> return play()
+            Remote.TOGGLE -> return if (playing) player.pause() else play()
+            else -> Unit
+        }
+        when (panel) {
+            NativePanel.DISCUSSION -> if (key == Remote.BACK) panel = NativePanel.HIDDEN
+            NativePanel.CHAPTERS -> when (key) {
+                Remote.BACK -> panel = NativePanel.HIDDEN
+                Remote.UP -> panel = NativePanel.BAR
+                Remote.DOWN -> { panel = NativePanel.HIDDEN; guide() }
+                Remote.LEFT -> chapter = (chapter - 1).coerceAtLeast(0)
+                Remote.RIGHT -> chapter = (chapter + 1).coerceAtMost(chapters.lastIndex)
+                Remote.OK -> chapters.getOrNull(chapter)?.let { seekTo(it.start) }
+                else -> Unit
+            }
+            NativePanel.INFO -> when (key) {
+                Remote.BACK, Remote.LEFT -> panel = NativePanel.BAR
+                Remote.DOWN -> infoScroll = minOf(infoMax, infoScroll + infoStep)
+                Remote.UP -> infoScroll = maxOf(0, infoScroll - infoStep)
+                else -> Unit
+            }
+            NativePanel.CHOICES -> when (key) {
+                Remote.BACK, Remote.LEFT -> panel = NativePanel.BAR
+                Remote.UP -> selection = (selection - 1).coerceAtLeast(0)
+                Remote.DOWN -> selection = (selection + 1).coerceAtMost(options.lastIndex)
+                Remote.OK -> options.getOrNull(selection)?.let(::choose)
+                else -> Unit
+            }
+            NativePanel.SEEK -> when (key) {
+                Remote.BACK -> panel = NativePanel.HIDDEN
+                Remote.DOWN -> panel = NativePanel.BAR
+                Remote.LEFT, Remote.RIGHT -> cursor = (cursor + if (key == Remote.LEFT) -10000 else 10000).coerceIn(0, duration)
+                Remote.OK -> seekTo(cursor)
+                else -> Unit
+            }
+            NativePanel.HIDDEN, NativePanel.BAR -> {
+                val hidden = panel == NativePanel.HIDDEN
+                if (hidden) command = PLAY
+                when (key) {
+                    Remote.BACK -> when {
+                        !hidden -> panel = NativePanel.HIDDEN
+                        notice != null -> { skip.dismiss(); notice = null }
+                        else -> close()
+                    }
+                    Remote.OK -> when {
+                        !hidden -> execute()
+                        notice != null -> acceptNotice()
+                        else -> panel = NativePanel.BAR
+                    }
+                    Remote.LEFT -> move(-1)
+                    Remote.RIGHT -> move(1)
+                    Remote.UP -> seek()
+                    Remote.DOWN -> {
+                        if (chapters.isNotEmpty() && duration > 0 && player.isCurrentMediaItemSeekable) {
+                            chapter = currentChapter().coerceAtLeast(0)
+                            wantPreviews = true
+                            panel = NativePanel.CHAPTERS
+                        } else {
+                            panel = NativePanel.HIDDEN
+                            guide()
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}

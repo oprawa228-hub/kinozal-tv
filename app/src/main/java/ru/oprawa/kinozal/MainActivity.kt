@@ -1,0 +1,161 @@
+package ru.oprawa.kinozal
+
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.*
+import androidx.tv.material3.MaterialTheme
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import java.util.Locale
+
+fun report(message: String) { Log.i("Kinozal", message) }
+fun clockMs() = SystemClock.elapsedRealtime()
+fun stamp(ms: Long): String {
+    val s = ms.coerceAtLeast(0) / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(Locale.ROOT, s/3600, s/60%60, s%60)
+    else "%d:%02d".format(Locale.ROOT, s/60, s%60)
+}
+
+internal val LocalLibrary = staticCompositionLocalOf<Library> { error("Missing profile") }
+
+enum class Remote { LEFT, RIGHT, UP, DOWN, OK, HOLD, BACK, PLAY, PAUSE, TOGGLE }
+class MainActivity : ComponentActivity() {
+    internal val inputs = mutableListOf<InputTarget>()
+    var webKeys = false
+    var upperLayer: ((Remote) -> Unit)? = null
+    private fun route(key: Remote) { (upperLayer ?: inputs.lastOrNull()?.handle)?.invoke(key) }
+    override fun onResume() {
+        super.onResume()
+        onForeground()
+    }
+    var onForeground: () -> Unit = {}
+    var shortSpeed: ((Boolean) -> Unit)? = null
+    private var rightTarget: ((Boolean) -> Unit)? = null
+    private var accelerating = false
+    private val accelerate = Runnable {
+        if (rightTarget != null && rightTarget === shortSpeed) {
+            accelerating = true
+            rightTarget?.invoke(true)
+        }
+    }
+    private fun releaseRight(allowStep: Boolean) {
+        window.decorView.removeCallbacks(accelerate)
+        val current = rightTarget
+        rightTarget = null
+        if(current != null && current === shortSpeed) {
+            if(accelerating) current(false) else if(allowStep) route(Remote.RIGHT)
+        }
+        accelerating = false
+    }
+    private var held = false
+    private var centerDown = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Keep the window's normal dispatch chain for IME, accessibility and system keys.
+        val next = checkNotNull(window.callback)
+        window.callback = object : android.view.Window.Callback by next {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                handleRemote(event) || next.dispatchKeyEvent(event)
+        }
+        val account = getSharedPreferences("selected", MODE_PRIVATE)
+        setContent {
+            MaterialTheme {
+                var profile by remember { mutableIntStateOf(account.getInt("profile",0)) }
+                key(profile) {
+                    val library = remember { Library(this,profile) }
+                    val density = LocalDensity.current
+                    val textScale = if (library.flag("bigText",false)) 1.15f else 1f
+                    CompositionLocalProvider(LocalLibrary provides library,
+                        LocalDensity provides Density(density.density, density.fontScale * textScale)) {
+                        var current by remember { mutableStateOf<Film?>(null) }
+                        var guide by remember { mutableStateOf(false) }
+                        fun switchProfile(index: Int) {
+                            account.edit().putInt("profile",index).apply()
+                            profile = index
+                        }
+                        val home = remember { HomeState(library) }
+                        val film = current
+                        fun close() { guide = false; current = null }
+                        BackHandler { route(Remote.BACK) }
+                        DisposableEffect(film) {
+                            if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                        }
+                        if (film == null) Home(home, library, ::switchProfile) { current = it }
+                        else key(film.key) {
+                            Playing(film, home, library, guide, { guide = it }, { guide = false; current = it }, ::close)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        releaseRight(false)
+        inputs.lastOrNull()?.pause?.invoke()
+        held = false
+        centerDown = false
+        super.onPause()
+    }
+
+    private fun handleRemote(event: KeyEvent): Boolean {
+        if (webKeys && event.keyCode != KeyEvent.KEYCODE_BACK) return false
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if(down && event.repeatCount == 0 && upperLayer == null && shortSpeed != null) {
+                rightTarget = shortSpeed
+                window.decorView.postDelayed(accelerate,500L)
+                return true
+            }
+            if (rightTarget != null) {
+                if (!down) releaseRight(!event.isCanceled)
+                return true
+            }
+        }
+        val cmd = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (down && event.repeatCount == 0) { held = false; centerDown = true }
+                if (down && centerDown && !held && (event.isLongPress || event.eventTime - event.downTime >= 500)) {
+                    held = true
+                    route(Remote.HOLD)
+                }
+                if (!down) {
+                    if (centerDown && !held && !event.isCanceled) route(if(event.eventTime - event.downTime >= 500) Remote.HOLD else Remote.OK)
+                    centerDown = false
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> Remote.LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> Remote.RIGHT
+            KeyEvent.KEYCODE_DPAD_DOWN -> Remote.DOWN
+            KeyEvent.KEYCODE_DPAD_UP -> Remote.UP
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> Remote.TOGGLE
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> Remote.PAUSE
+            KeyEvent.KEYCODE_MEDIA_PLAY -> Remote.PLAY
+            else -> return false
+        }
+        if (down && (event.repeatCount == 0 || (cmd == Remote.UP || cmd == Remote.DOWN) && event.repeatCount % 3 == 0)) route(cmd)
+        return true
+    }
+}
+
+internal class InputTarget(var pause: () -> Unit, var handle: (Remote) -> Unit)
+
+@Composable
+fun RemoteHandler(pause: () -> Unit = {}, handler: (Remote) -> Unit) {
+    val host = androidx.activity.compose.LocalActivity.current as MainActivity
+    val target = remember(host) { InputTarget(pause,handler) }
+    DisposableEffect(target) {
+        host.inputs.add(target)
+        onDispose { host.inputs.remove(target); host.webKeys = false }
+    }
+    SideEffect { target.handle = handler; target.pause = pause }
+}

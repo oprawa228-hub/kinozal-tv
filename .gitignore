@@ -1,0 +1,25 @@
+.gradle/
+.local/
+.kotlin/
+local.properties
+.idea/
+*.keystore
+*.jks
+**/build/
+*.iml
+
+# Local planning, recordings, signing material and staged releases
+/evidence/
+/dist/
+/docs/reference/
+/qa/
+/PLAN.md
+/PROGRESS.md
+/START_HERE.md
+/app/src/debug/res/
+*.apk
+*.aab
+*.p12
+*.pem
+*.log
+/scripts/wd-*.txt

@@ -1,0 +1,148 @@
+package ru.oprawa.kinozal
+
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+
+class SearchStateTest {
+    private val video = Film("v", "Видео", "Автор")
+    private val channel = Film("c", "Автор", "@author", kind = Kind.CHANNEL)
+    private val playlist = Film("p", "Подборка", "Автор", kind = Kind.PLAYLIST)
+
+    @Test fun savesOnlyConfirmedNonBlankQueriesWithoutDuplicates() {
+        val history = listOf("Озёра", "Космос", "Горы")
+        assertSame(history, rememberQuery(history, " ", true))
+        assertSame(history, rememberQuery(history, "Пауза", false))
+        val next = rememberQuery(history, "  КОСМОС  ", true)
+        assertEquals(listOf("КОСМОС", "Озёра", "Горы"), next)
+    }
+
+    @Test fun historyKeepsUnicodeAndLongPhrasesOnReloadAndCapsEntryCount() {
+        val input = "Города России 2026 HD \"Москва\" ".repeat(5).trim()
+        val queries = rememberQuery((1..100).map(Int::toString), input, true)
+        val restored = readQueries(JSONArray(queries).toString())
+        assertEquals(queries, restored)
+        assertEquals(30, restored.size)
+        assertEquals(input, restored.first())
+        assertEquals("29", restored.last())
+    }
+
+    @Test fun toleratesMalformedHistory() {
+        assertTrue(readQueries("bad").isEmpty())
+        assertEquals(listOf("Москва"), readQueries("""[10,null," ","Москва","москва"]"""))
+    }
+
+    @Test fun speechIgnoresCancellationAndMissingOrEmptyResult() {
+        assertNull(spokenQuery(false, listOf("Игнорировать")))
+        assertNull(spokenQuery(true, null))
+        assertNull(spokenQuery(true, listOf("", " ")))
+        assertEquals("Весна", spokenQuery(true, listOf(" ", " Весна ", "другое")))
+    }
+
+    @Test fun pinResultsPreferNameAndHandlePrefixesAndDeduplicateById() {
+        val other = channel.copy(id = "2", title = "Клуб авторов", author = "@club")
+        val alias = channel.copy(id = "3", title = "Школа", author = "@Авто")
+        val items = listOf(video, other, alias, channel, playlist, other, channel.copy(title = "Дубль"))
+        assertEquals(mapOf(Kind.CHANNEL to listOf(alias, channel, other)), groupMatches("а", true, items))
+    }
+
+    @Test fun categoriesAreStableAndDifferentKindsMayShareAnId() {
+        val sameId = playlist.copy(id = video.id)
+        val items = listOf(sameId, channel, video, video, video.copy(id = ""))
+        val groups = groupMatches("запрос", false, items)
+        assertEquals(listOf(Kind.VIDEO, Kind.CHANNEL, Kind.PLAYLIST), groups.keys.toList())
+        assertEquals(listOf(video, channel, sameId), groups.values.flatten())
+    }
+
+    @Test fun ignoresStaleResponseAfterFastTypingAndRepeatingSamePrefix() {
+        val state = SearchState()
+        state.change("a", false)
+        val first = state.pending!!
+        state.change("ab", false)
+        val second = state.pending!!
+        state.change("a", false)
+        val last = state.pending!!
+        state.complete(first, true, listOf(channel.copy(id = "old")))
+        state.complete(second, true, null)
+        assertSame(last, state.pending)
+        assertTrue(state.results.isEmpty())
+        assertFalse(state.failed)
+        state.complete(last, true, listOf(channel))
+        assertEquals(channel, state.selected)
+        assertEquals(SearchFocus.FIELD, state.focus)
+    }
+
+    @Test fun confirmationBypassesDebounceAndDoesNotRestartActiveQuery() {
+        val state = SearchState()
+        assertEquals(SearchFocus.MICROPHONE, state.focus)
+        state.change("видео", false)
+        val delayed = state.pending!!
+        assertTrue(delayed.delayed)
+        state.change("видео", true)
+        val immediate = state.pending!!
+        assertFalse(immediate.delayed)
+        assertNotSame(delayed, immediate)
+        immediate.started = true
+        state.change("видео", true)
+        assertSame(immediate, state.pending)
+        state.complete(immediate, false, listOf(video))
+        assertEquals(SearchFocus.RESULT, state.focus)
+        state.change("видео", true)
+        assertNull(state.pending)
+    }
+
+    @Test fun explicitSearchRunsExtendedIndexOnceAfterLocalPreview() {
+        val state = SearchState()
+        state.change("канал", false)
+        state.complete(state.pending!!, false, listOf(channel))
+        state.change("канал", true, expanded = true)
+        val request = state.pending!!
+        assertFalse(request.delayed)
+        state.complete(request, false, listOf(channel, video))
+        state.change("канал", true, expanded = true)
+        assertNull(state.pending)
+    }
+
+    @Test fun lateAnswerDoesNotStealFocusFromEditorOrReplaceClearedQuery() {
+        val state = SearchState()
+        state.change("поиск", true)
+        state.enterEditor()
+        state.complete(state.pending!!, false, listOf(video))
+        assertEquals(SearchFocus.FIELD, state.focus)
+        state.change("новый", true)
+        val request = state.pending!!
+        state.change("", false)
+        state.complete(request, false, listOf(channel))
+        assertTrue(state.results.isEmpty())
+        assertEquals("", state.text)
+        assertNull(state.pending)
+    }
+
+    @Test fun failureAllowsRetryAndEmptyResultsRemainEditable() {
+        val state = SearchState()
+        state.change("запрос", true)
+        state.complete(state.pending!!, false, null)
+        assertTrue(state.failed)
+        assertEquals(SearchFocus.RETRY, state.focus)
+        state.change(state.text, true)
+        state.complete(state.pending!!, false, emptyList())
+        assertFalse(state.failed)
+        assertEquals(SearchFocus.FIELD, state.focus)
+    }
+
+    @Test fun navigatesOddFinalRowAndChangesCategoryFromTop() {
+        val state = SearchState()
+        state.change("канал", true)
+        state.complete(state.pending!!, false, listOf(video, video.copy(id = "2"), video.copy(id = "3"), channel))
+        state.moveCard(Remote.RIGHT)
+        assertEquals("2", state.selected?.id)
+        state.moveCard(Remote.DOWN)
+        assertEquals("3", state.selected?.id)
+        state.moveCard(Remote.UP)
+        assertEquals(video, state.selected)
+        state.moveCard(Remote.UP)
+        assertEquals(SearchFocus.CATEGORY, state.focus)
+        state.switchCategory(1)
+        assertEquals(channel, state.selected)
+    }
+}
