@@ -76,6 +76,10 @@ class HomeState(val lib: Library) {
     var collection by mutableStateOf<Film?>(null)
     var within by mutableStateOf(SearchState())
     var collectionAction by mutableIntStateOf(0)
+    internal var channelScreen by mutableStateOf(ChannelScreen())
+    internal val channelActions get() = channelActions(connected,channelScreen.section,grid().isNotEmpty())
+    private var parentChannel: Film? = null
+    private var parentArea = Area.GRID
     var oldest by mutableStateOf(false)
     val inChannel get() = page == Page.COLLECTION && collection?.kind == Kind.CHANNEL
     var previous by mutableStateOf<Location?>(null)
@@ -132,7 +136,7 @@ class HomeState(val lib: Library) {
     val group: String get() = when(page) {
         Page.LIBRARY -> shelvesShown.keys.elementAt(shelf)
         Page.SUBS -> "subs/" + (selectedChannel?.id ?: if(loginRow || channel == "+") "actions" else "all")
-        Page.COLLECTION -> "open/" + collection?.key
+        Page.COLLECTION -> "open/" + collection?.key + if(inChannel) "/"+channelScreen.section.name else ""
         else -> page.name
     }
     fun muted(f: Film) = lib.has("hidden",f) || lib.list("excluded").any { it.id == f.channelId }
@@ -142,7 +146,9 @@ class HomeState(val lib: Library) {
     fun homeRows(): List<Film> = if(connected) online.filter { !it.short && it.key != featuredFilm.key } else slate.map { it.video }.filterNot { muted(it) || it.key == featuredFilm.key }
     fun grid(): List<Film> = when(page) {
         Page.LIBRARY -> if(connected) fetched[group].orEmpty() else lib.list(group)
-        Page.SUBS, Page.COLLECTION -> fetched[group].orEmpty().let { if(inChannel && oldest) it.asReversed() else it }
+        Page.SUBS, Page.COLLECTION -> if(inChannel) channelScreen.active?.items.orEmpty().let {
+            if(oldest) it.asReversed() else it
+        } else fetched[group].orEmpty()
         Page.SHORTS -> if(connected) fetched["SHORTS"].orEmpty() else online.filter { it.short }
         Page.TEST -> playerChecks
         else -> picks()
@@ -163,6 +169,15 @@ class HomeState(val lib: Library) {
         rank(resetHero = true)
     }
     fun openCollection(item: Film) {
+        if(inChannel && item.kind == Kind.PLAYLIST) {
+            parentChannel = collection
+            parentArea = if(area == Area.WITHIN) Area.LIST else area
+            collection = item
+            area = Area.LIST
+            return
+        }
+        parentChannel = null
+        channelScreen = ChannelScreen()
         previous = Location(page,area,cursor)
         page = Page.COLLECTION
         collectionAction = 0
@@ -171,6 +186,13 @@ class HomeState(val lib: Library) {
         area = Area.LIST
     }
     fun leaveCollection() {
+        parentChannel?.let {
+            collection = it
+            parentChannel = null
+            area = parentArea
+            return
+        }
+        channelScreen = ChannelScreen()
         val p = previous
         if(p == null) home() else { page = p.page; area = p.area; cursor = p.cursor }
         previous = null
@@ -226,6 +248,8 @@ class HomeState(val lib: Library) {
                 else -> Unit
             }
             Area.LIST -> {
+                if(inChannel && channelScreen.choosing >= 0) return handleSectionChoice(key)
+                val action = if(inChannel) channelActions.getOrNull(collectionAction) else null
                 val sub = page == Page.SUBS
                 val libPage = page == Page.LIBRARY
                 val add = sub && channel == "+"
@@ -233,7 +257,7 @@ class HomeState(val lib: Library) {
                     Remote.LEFT,Remote.BACK -> if(page == Page.COLLECTION) leaveCollection() else showMenu()
                     Remote.UP,Remote.DOWN -> {
                         val delta = if(key == Remote.UP) -1 else 1
-                        if(inChannel && items.isNotEmpty()) collectionAction = (collectionAction+delta).coerceIn(0,2)
+                        if(inChannel) collectionAction = (collectionAction+delta).coerceIn(0,channelActions.lastIndex)
                         if(libPage) shelf = (shelf+delta).coerceIn(0,shelvesShown.size-1)
                         if(sub) {
                             val rows = if(connected) listOf("") + subscriptions.map { it.id }
@@ -251,16 +275,19 @@ class HomeState(val lib: Library) {
                         sub && loginRow -> account()
                         add -> findPin(false)
                         sub && channel == MORE_ROW -> if(!busy) { nextBatch = loadedOwners; retry++ }
+                        action == ChannelAction.SECTION && key == Remote.OK && channelScreen.sections.size > 1 ->
+                            channelScreen.choosing = channelScreen.sections.indexOf(channelScreen.section).coerceAtLeast(0)
                         failure && items.isEmpty() -> retry++
-                        inChannel && key == Remote.OK && collectionAction == 1 && items.isNotEmpty() -> {
+                        key == Remote.OK && action == ChannelAction.SEARCH -> {
                             within = SearchState()
                             area = Area.WITHIN
                         }
-                        inChannel && key == Remote.OK && collectionAction == 2 && items.isNotEmpty() -> {
+                        key == Remote.OK && action == ChannelAction.ORDER -> {
                             oldest = !oldest
+                            if(oldest && channelScreen.active?.next != null) message = "От старых к новым среди загруженных видео"
                             selections.remove(group)
                         }
-                        inChannel && !connected && key == Remote.OK -> {
+                        key == Remote.OK && action == ChannelAction.FOLLOW -> {
                             lib.toggle("subscriptions",collection!!)
                             message = if(lib.has("subscriptions",collection!!)) "Канал добавлен в подписки" else "Подписка отменена"
                         }
@@ -278,6 +305,10 @@ class HomeState(val lib: Library) {
                     key == Remote.BACK -> area = when { wall -> Area.HERO; wide -> { showMenu(); Area.MENU }; else -> Area.LIST }
                     key == Remote.LEFT && at%columns == 0 -> if(wall || wide) showMenu() else area = Area.LIST
                     wall && key == Remote.UP && at<3 -> area = Area.HERO
+                    inChannel && channelScreen.failedMore && (if(oldest) key == Remote.UP && at < 2 else key == Remote.DOWN && at + 2 >= items.size) -> {
+                        channelScreen.failedMore = false
+                        channelScreen.retryMore++
+                    }
                     key == Remote.HOLD && current != null -> popup = Popup(current)
                     key == Remote.OK && current != null -> play(current)
                     key == Remote.OK && (failure || feedFailed) -> retry++

@@ -5,6 +5,7 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.evaluate
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -23,10 +24,11 @@ internal fun accountTarget(path: String): String {
     return ROOT + path
 }
 private const val PUBLIC_CHANNEL = ROOT + "browse"
-private const val HISTORY_PLAYER = ROOT + "player?fields=videoDetails.videoId,playbackTracking,playabilityStatus.status,responseContext.mainAppWebResponseContext.loggedOut"
+private const val ACCOUNT_SEARCH = ROOT + "search"
+private const val HISTORY_PLAYER = ROOT + "player?fields=videoDetails(videoId,lengthSeconds),playbackTracking,playabilityStatus.status,responseContext.mainAppWebResponseContext.loggedOut"
 private const val NEXT = ROOT + "next"
 private const val BYLINE = NEXT + "?fields=contents.singleColumnWatchNextResults.results.results.contents.itemSectionRenderer.contents.videoMetadataRenderer(owner.videoOwnerRenderer(thumbnail,title,navigationEndpoint.browseEndpoint.browseId),dateText)"
-private const val WEB_VERSION = "2.20260623.01.00"
+internal const val WEB_VERSION = "2.20260623.01.00"
 internal const val TV_VERSION = "7.20260311.12.00"
 private const val DEVICE = "/o/oauth2/device/code"
 private const val TOKEN = "/o/oauth2/token"
@@ -64,11 +66,15 @@ internal fun checkedCode(data: JSONObject, now: Long): TvCode {
 }
 
 /** The OAuth bridge and the authenticated API never follow redirects, forward cookies or log bodies. */
-private fun exchange(target: String, json: String, bearer: String? = null, web: Boolean = false, page: String? = null): String {
+private fun exchange(target: String, json: String, bearer: String? = null, web: Boolean = false, page: String? = null,
+                     tvConfig: TvPlaybackConfig? = null, visitor: String? = null): String {
+    if(tvConfig != null || visitor != null) check(bearer != null && web == tvConfig?.web &&
+        (!web || visitor == null) && (target == HISTORY_PLAYER || isHistoryTarget(target)))
     val publicVideo = bearer == null && (target == NEXT || target == BYLINE || target == PUBLIC_CHANNEL)
-    if (bearer == null) check(publicVideo || tvLoginAddress(target,json.isNotEmpty()))
+    if (bearer == null) check(publicVideo || tvLoginAddress(target,json.isNotEmpty()) ||
+        (web && target == "https://www.youtube.com/" && json.isEmpty()))
     else if(json.isEmpty()) check(isHistoryTarget(target))
-    else check(target == HISTORY_PLAYER || accountReads.any { target == ROOT + it })
+    else check(target == HISTORY_PLAYER || target == ACCOUNT_SEARCH || accountReads.any { target == ROOT + it })
     if(page != null) check(bearer != null && validAccountPageId(page))
     val url = URI(target).toURL()
     val connection = url.openConnection() as HttpsURLConnection
@@ -82,9 +88,10 @@ private fun exchange(target: String, json: String, bearer: String? = null, web: 
         connection.setRequestProperty("Referer", if (web) "https://www.youtube.com/" else "https://www.youtube.com/tv")
         if(bearer != null) connection.setRequestProperty("Authorization","Bearer $bearer")
         if(page != null) connection.setRequestProperty("X-Goog-PageId",page)
+        if(visitor != null) connection.setRequestProperty("X-Goog-Visitor-Id",visitor)
         if(bearer != null || publicVideo) {
             connection.setRequestProperty("X-YouTube-Client-Name",if(web) "1" else "7")
-            connection.setRequestProperty("X-YouTube-Client-Version",if(web) WEB_VERSION else TV_VERSION)
+            connection.setRequestProperty("X-YouTube-Client-Version",tvConfig?.version ?: if(web) WEB_VERSION else TV_VERSION)
             connection.setRequestProperty("Origin","https://www.youtube.com")
         }
         if(json.isNotEmpty()) {
@@ -192,18 +199,48 @@ internal class TvAccount(context: Context) {
         private set
     private val status = kotlinx.coroutines.flow.MutableStateFlow(HistoryState.READY)
     val historyStatus: kotlinx.coroutines.flow.StateFlow<HistoryState> get() = status
+    private val configLock = Mutex()
+    private val configs = mutableMapOf<Boolean,Pair<Long,TvPlaybackConfig>>()
+    @Volatile private var viewer: String? = null
+    @Volatile private var latest: Any? = null
+    @Volatile private var lastVideo: String? = null
+
+    private suspend fun playerConfig(web: Boolean): TvPlaybackConfig = configLock.withLock {
+        val existing = configs[web]
+        if(existing != null && clockMs()-existing.first in 0 until 6*3600_000L) return existing.second
+        val loaded = withTimeoutOrNull(7500) {
+            runInterruptible(Dispatchers.IO) {
+                fun text(address: String): String {
+                    val raw = exchange(address,"",web=web)
+                    if(!raw.startsWith("200")) throw IOException()
+                    return raw.substring(3)
+                }
+                try {
+                    if(web) webPlaybackConfig(text("https://www.youtube.com/"))
+                    else playbackConfig(text("https://www.youtube.com/tv"),::text)
+                }
+                catch(_: IOException) { null }
+            }
+        }
+        if(loaded != null) configs[web] = clockMs() to loaded
+        loaded ?: TvPlaybackConfig(if(web) WEB_VERSION else TV_VERSION)
+    }
+
     @Synchronized fun resetHistory() {
+        latest = null
+        lastVideo = null
         watchScope.cancel()
         watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         status.value = HistoryState.READY
     }
-    private fun changeSession(active: SessionAccess?) {
+    @Synchronized private fun changeSession(active: SessionAccess?) {
         generation++
+        viewer = null
         tabs.clear()
         resetHistory()
         access = active
         val slot = app.getSharedPreferences("selected",Context.MODE_PRIVATE).getInt("profile",0)
-        app.getSharedPreferences("profile-$slot",Context.MODE_PRIVATE).edit().remove("youtubeHistory").apply()
+        app.getSharedPreferences("profile-$slot",Context.MODE_PRIVATE).edit().remove("youtubeHistory").remove("youtubeSearch").apply()
         changes.value = generation
     }
     fun close() {
@@ -312,7 +349,12 @@ internal class TvAccount(context: Context) {
             val response = if(status == 200) JSONObject(raw.substring(3)) else null
             val signedOut = response?.optJSONObject("responseContext")
                 ?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut",false)==true
-            if (response != null && !signedOut) return response
+            if (response != null && !signedOut) {
+                if(!web) visitorForTv(response)?.let { synchronized(this) {
+                    if(session == generation) viewer = it
+                } }
+                return response
+            }
             if (web || path != "browse" || (status != 401 && !signedOut)) throw IOException()
             if(query.optString("browseId")=="FEchannels") throw AccountSignInRequired()
             if (attempt == 0) token = activeToken(token)
@@ -320,6 +362,20 @@ internal class TvAccount(context: Context) {
         // A single endpoint may reject a perfectly valid TV session. Only an explicit
         // rejection at the token endpoint is grounds for stopping all other sources.
         throw AccountSignInRequired()
+    }
+
+    // Only explicit global text/voice submissions after the separate search opt-in.
+    // The general account reader cannot issue searches or send arbitrary commands.
+    suspend fun search(query: String): List<Film> = withContext(Dispatchers.Default) {
+        require(accountSearchAllowed(query,confirmed=true))
+        val session = generation
+        val active = activeToken()
+        if(session != generation) throw CancellationException()
+        val payload = accountBody(JSONObject().put("query",query)).toString()
+        val raw = runInterruptible(Dispatchers.IO) { exchange(ACCOUNT_SEARCH,payload,active.token,false,active.page) }
+        if(session != generation) throw CancellationException()
+        if(!raw.startsWith("200")) throw IOException()
+        parseSearchResponse(JSONObject(raw.substring(3)))
     }
 
     private suspend fun confirmed(active: SessionAccess, target: AccountProfile): Boolean {
@@ -367,35 +423,89 @@ internal class TvAccount(context: Context) {
             if(generation != session || scope !== watchScope || !scope.isActive) throw CancellationException()
             return active
         }
+        val owner = Any()
+        val visitor = viewer
+        var client = TvPlaybackConfig()
         fun update(value: HistoryState) = synchronized(this) {
-            if(generation == session && scope === watchScope && scope.isActive) status.value = value
+            if(generation == session && scope === watchScope && scope.isActive && latest === owner) status.value = value
         }
-        var unavailable = false
-        val sender = HistorySender(videoId,read = {
-            val active = credentials()
-            if(active.page != null && !confirmed(active,AccountProfile(AccountIdentity("","",""),active.page,false))) {
-                unavailable = true
-                throw IOException()
+        val sender = HistorySender(videoId,read = { nonce ->
+            var active = credentials()
+            if(active.page != null && !confirmed(active,AccountProfile(AccountIdentity("","",""),active.page,false)))
+                throw HistoryIssue(HistoryState.ACCOUNT)
+            suspend fun metadata(web: Boolean): JSONObject {
+                client = playerConfig(web)
+                active = credentials()
+                val requestVisitor = if(web) null else visitor
+                val payload = historyBody(videoId,nonce,client,requestVisitor).toString()
+                suspend fun load(): String = runInterruptible(Dispatchers.IO) {
+                    exchange(HISTORY_PLAYER,payload,active.token,web,active.page,client,requestVisitor)
+                }
+                var raw = load()
+                // Refresh only an explicitly rejected TV read. Never retry a write.
+                if(!web && raw.startsWith("401")) {
+                    credentials()
+                    activeToken(active)
+                    active = credentials()
+                    raw = load()
+                }
+                return readHistoryPlayer(raw,videoId)
             }
-            val payload = accountBody(JSONObject().put("videoId",videoId)).toString()
-            val raw = runInterruptible(Dispatchers.IO) { exchange(HISTORY_PLAYER,payload,active.token,false,active.page) }
-            val tracking = if(raw.startsWith("200")) trackingData(JSONObject(raw.substring(3)),videoId) else null
-            unavailable = tracking == null
-            tracking
+            historyMetadata({ metadata(false) },{
+                val page = credentials().page
+                sameHistoryChannel(page,::readAccount,::readWebAccount)
+            },{ metadata(true) })
         },send = { url ->
             val active = credentials()
-            val result = runInterruptible(Dispatchers.IO) { exchange(url,"",active.token,false,active.page) }
-            if(!historyAccepted(result.take(3).toInt())) throw IOException()
-        })
+            val result = runInterruptible(Dispatchers.IO) {
+                exchange(url,"",active.token,client.web,active.page,client,if(client.web) null else visitor)
+            }
+            val code = result.take(3).toInt()
+            if(code == 401 || code == 403) throw HistoryIssue(HistoryState.DENIED)
+            if(!historyAccepted(code)) throw IOException()
+        },version = { client.version })
         return { event ->
             try {
+                if(event.first) synchronized(this) {
+                    if(generation != session || scope !== watchScope || !scope.isActive) throw CancellationException()
+                    latest = owner
+                    lastVideo = videoId
+                }
                 update(HistoryState.SENDING)
                 sender.report(event)
                 update(HistoryState.RECEIVED)
             } catch(e: CancellationException) { throw e }
             catch(e: Exception) {
-                update(if(unavailable) HistoryState.UNAVAILABLE else HistoryState.FAILED)
+                update(when(e) {
+                    is HistoryIssue -> e.state
+                    is LoginFailure -> HistoryState.ACCOUNT
+                    is IllegalArgumentException, is org.json.JSONException -> HistoryState.UNAVAILABLE
+                    else -> HistoryState.FAILED
+                })
                 throw e
+            }
+        }
+    }
+
+    // Only on opening the account screen. An HTTP success is not a history observation.
+    suspend fun verifyHistory() {
+        val owner = latest ?: return
+        val id = lastVideo ?: return
+        val state = withTimeoutOrNull(15000) { status.first { it != HistoryState.SENDING } } ?: return
+        if(state !in listOf(HistoryState.RECEIVED,HistoryState.UNREADABLE,HistoryState.ABSENT,HistoryState.LISTED)) return
+        synchronized(this) {
+            if(latest !== owner || status.value != state) return
+            status.value = HistoryState.CHECKING
+        }
+        var result = state
+        try {
+            val page = nextAccountPage(null) { cursor -> fetch(AccountFeed.HISTORY,cursor) }
+            result = historyResult(page.items,id)
+        } catch(e: CancellationException) { throw e }
+        catch(_: Exception) { result = HistoryState.UNREADABLE }
+        finally {
+            synchronized(this) {
+                if(latest === owner && status.value == HistoryState.CHECKING) status.value = result
             }
         }
     }

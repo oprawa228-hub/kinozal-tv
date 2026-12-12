@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -15,6 +16,10 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 
 private val RailBg = Color(0xff101113)
+internal val CatalogRailWidth = 67.dp
+private val CatalogListWidth = 198.dp
+internal val CatalogPaneWidth = CatalogRailWidth + CatalogListWidth
+
 @Composable
 private fun Glyph(page: Page, tint: Color) {
     val icon = when(page) {
@@ -55,7 +60,7 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
     val first = (cursor - entries.size - 2).coerceIn(0,(pins.size - 3).coerceAtLeast(0))
     val rows = entries.size
     val space = if(rows>5) 43 else 47
-    Box(Modifier.width(if(expanded) 265.dp else 67.dp).fillMaxHeight().background(if(expanded) Color(0xff131517) else RailBg)) {
+    Box(Modifier.width(if(expanded) CatalogPaneWidth else CatalogRailWidth).fillMaxHeight().background(if(expanded) Color(0xff131517) else RailBg)) {
         @Composable fun line(page: Page?, index: Int, top: Int, channel: Film? = null) {
             val selected = (page == h.page) || (channel != null && h.page == Page.COLLECTION && h.collection?.id == channel.id)
             val focus = expanded && index == cursor
@@ -86,9 +91,10 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
 @Composable
 fun ListPane(h: HomeState) {
     val lib = h.lib
-    val selected = h.area == Area.LIST && !(h.failure && h.grid().isEmpty())
+    val selected = h.area == Area.LIST && (h.inChannel || !(h.failure && h.grid().isEmpty()))
     val owners = h.subscriptions
-    Column(Modifier.width(198.dp).fillMaxHeight().background(Color(0xff151719)).padding(horizontal=11.dp,vertical=29.dp),
+    Column(Modifier.width(CatalogListWidth).fillMaxHeight().clipToBounds()
+        .background(Color(0xff151719)).padding(horizontal=11.dp,vertical=29.dp),
         verticalArrangement=Arrangement.spacedBy(7.dp)) {
         Label(when(h.page) {
             Page.COLLECTION -> if(h.collection?.kind==Kind.PLAYLIST) "Плейлист" else "Канал"
@@ -96,7 +102,7 @@ fun ListPane(h: HomeState) {
         },19,White,true,modifier=Modifier.padding(start=9.dp,bottom=15.dp))
         @Composable fun item(title: String, on: Boolean, owner: Film? = null, end: String = "") {
             val lit = on && selected
-            Row(Modifier.fillMaxWidth().height(45.dp).highlight(lit)
+            Row(Modifier.fillMaxWidth().height(45.dp).clipToBounds().highlight(lit)
                 .background(if(lit) White else if(on) Panel else Color.Transparent,Corner)
                 .padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
                 if(owner != null) {
@@ -125,13 +131,19 @@ fun ListPane(h: HomeState) {
             }
             Page.COLLECTION -> h.collection?.let {
                 if(it.kind == Kind.CHANNEL) {
-                    Avatar(it,53)
-                    Label(it.title,16,bold=true,lines=2)
-                    if(h.connected) item("Видео",h.collectionAction == 0)
-                    else item(if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться",h.collectionAction == 0)
-                    if(h.grid().isNotEmpty()) {
-                        item("Поиск по каналу",h.collectionAction == 1)
-                        item(if(h.oldest) "От старых ↓" else "От новых ↓",h.collectionAction == 2)
+                    ChannelBrand(h,it)
+                    val screen = h.channelScreen
+                    if(screen.choosing >= 0) screen.sections.forEachIndexed { index, section ->
+                        item(section.label,screen.choosing == index,end=if(screen.section == section) "✓" else "")
+                    } else h.channelActions.forEachIndexed { index, action ->
+                        val title = when(action) {
+                            ChannelAction.FOLLOW -> if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться"
+                            ChannelAction.SECTION -> screen.section.label
+                            ChannelAction.SEARCH -> "Поиск по каналу"
+                            ChannelAction.ORDER -> if(h.oldest) "От старых ↓" else "От новых ↓"
+                        }
+                        item(title,h.collectionAction == index,
+                            end=if(action == ChannelAction.SECTION && screen.sections.size > 1) "›" else "")
                     }
                 } else item("Видео",true)
             }

@@ -176,6 +176,45 @@ class AccountDetailsTest {
         assertEquals(listOf("Леса","Тайга","Поле","Лужайки"), parseAccountSearches(input))
     }
 
+    @Test fun previousSearchMarkerCannotOverrideExplicitNonHistoryFlag() {
+        val input = page(
+            JSONObject("""{"searchSuggestionRenderer":{"isHistory":false,"icon":{"iconType":"HISTORY"},"suggestion":"Чужое"}}"""),
+            JSONObject("""{"searchSuggestionRenderer":{"fromHistory":false,"isHistory":true,"suggestion":"Противоречие"}}"""),
+            JSONObject("""{"searchSuggestionRenderer":{"icon":{"iconType":"SEARCH_HISTORY"},"suggestion":"Поиск"}}"""),
+            JSONObject("""{"videoRenderer":{"icon":{"iconType":"HISTORY"},"title":"Просмотр"}}""")
+        )
+        assertEquals(listOf("Поиск"), parseAccountSearches(input))
+    }
+
+    @Test fun tvHistoryRejectionAllowsSameSessionWebHistoryFilter() = runBlocking {
+        val calls = mutableListOf<String>()
+        val queries = loadAccountSearches({ _, _ -> throw AccountSignInRequired() }, { path, body ->
+            assertEquals("browse", path)
+            assertEquals("FEhistory", body.getString("browseId"))
+            calls.add(body.optString("params", ""))
+            if (body.has("params")) page(history("Недавнее"))
+            else JSONObject("""{
+                "chipViewModel":{"text":{"content":"Недавние запросы"},"onTap":{
+                    "innertubeCommand":{"browseEndpoint":{"browseId":"FEhistory","params":"offered"}}
+                }}
+            }""")
+        })
+        assertEquals(listOf("", "offered"), calls)
+        assertEquals(listOf("Недавнее"), queries)
+    }
+
+    @Test fun unrelatedFiltersAndUnmarkedSuggestionsAreNotAHistorySource() = runBlocking {
+        val results = loadAccountSearches({ _, _ -> JSONObject() }, { _, body ->
+            assertFalse(body.has("params"))
+            page(
+                JSONObject("""{"chipCloudChipRenderer":{"text":"Search history","navigationEndpoint":{
+                    "browseEndpoint":{"browseId":"FEwhat_to_watch","params":"other"}}}}"""),
+                JSONObject("""{"searchSuggestionRenderer":{"suggestion":"Рекомендации"}}""")
+            )
+        })
+        assertTrue(results.isEmpty())
+    }
+
     @Test fun invalidDisplayTextAndUnboundedResponsesAreRejectedOrCapped() {
         val input = page(history("\u202Eобман"), history("a".repeat(513)), history("a\nb"))
         assertTrue(parseAccountSearches(input).isEmpty())

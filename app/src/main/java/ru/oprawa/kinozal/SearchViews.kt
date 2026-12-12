@@ -51,7 +51,7 @@ internal fun SearchView(
     state: SearchState, library: Library, pinMode: Boolean, editing: Boolean,
     notice: String?, recent: List<String>, saving: Boolean, hasHistory: Boolean,
     change: (String) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit, channelName: String? = null,
-    accountSearches: Boolean = false, loadingSearches: Boolean = false
+    accountSearches: Boolean = false, loadingSearches: Boolean = false, sessionCount: Int = 0
 ) {
     val focus = state.focus
     Column(Modifier.fillMaxSize().background(ink).padding(horizontal = 24.dp, vertical = 23.dp)) {
@@ -85,9 +85,10 @@ internal fun SearchView(
         when {
             state.text.isBlank() -> when {
                 !library.signedIn -> History(state, recent, saving, hasHistory, profiles[library.profile])
-                accountSearches && recent.isNotEmpty() -> History(state, recent, false, false, null)
+                accountSearches && recent.isNotEmpty() -> History(state, recent, false, false, null, sessionCount)
                 accountSearches -> Text(if (loadingSearches) "Получаем недавние запросы YouTube…"
-                    else "YouTube не передал недавние запросы", color = soft, fontSize = 17.sp)
+                    else "YouTube не передал историю поиска. Здесь появятся запросы этого сеанса.",
+                    color = soft, fontSize = 17.sp)
                 else -> Unit
             }
             state.pending != null -> Text("Ищем…", color = soft, fontSize = 17.sp)
@@ -198,14 +199,24 @@ private fun SearchChip(label: String, active: Boolean, selected: Boolean = false
 }
 
 @Composable
-private fun History(state: SearchState, recent: List<String>, saving: Boolean, hasHistory: Boolean, profile: String?) {
+private fun History(
+    state: SearchState, recent: List<String>, saving: Boolean, hasHistory: Boolean, profile: String?,
+    sessionCount: Int = 0
+) {
     val focus = state.focus
     if (recent.isNotEmpty()) {
-        Text(if (profile == null) "Недавние запросы YouTube" else "Недавние запросы",
-            color = light, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
         val first = (state.recent - 4).coerceAtLeast(0)
         recent.drop(first).take(5).forEachIndexed { index, phrase ->
+            if (index == 0 || first + index == sessionCount) {
+                if (index > 0) Spacer(Modifier.height(10.dp))
+                val heading = when {
+                    profile != null -> "Недавние запросы"
+                    first + index < sessionCount -> "Искали в этом сеансе"
+                    else -> "Недавние запросы YouTube"
+                }
+                Text(heading, color = light, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+            }
             val current = first + index == state.recent
             val active = current && focus == QUERY
             val tint = if (active) ink else light

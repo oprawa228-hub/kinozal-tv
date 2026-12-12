@@ -157,6 +157,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     }
 
     LaunchedEffect(h,group,retry) {
+        if(h.inChannel) return@LaunchedEffect
         h.failure = false
         h.accountError = ""
         h.busy = false
@@ -187,7 +188,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     val cursor = h.continuations[group]
     val atEnd = h.area in listOf(Area.WALL,Area.GRID) && data.isNotEmpty() && h.index(data) >= data.size - 6
     LaunchedEffect(h,group,cursor,atEnd,h.busy) {
-        if(h.busy || !atEnd || cursor == null || h.failure) return@LaunchedEffect
+        if(h.inChannel || h.busy || !atEnd || cursor == null || h.failure) return@LaunchedEffect
         try {
             val result = loadPage(cursor)
             ensureActive()

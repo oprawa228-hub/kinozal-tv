@@ -37,7 +37,8 @@ fun Search(
     val focusManager = LocalFocusManager.current
     val prefs = if (library.signedIn) null else library.prefs
     val account = if (library.signedIn && channelPosts == null && !pinMode) LocalTvAccount.current else null
-    var accountQueries by remember(account) { mutableStateOf<List<String>?>(null) }
+    val session = if (account != null) library.searchSession else null
+    var accountQueries by remember(account, session) { mutableStateOf<List<String>?>(null) }
     var saving by remember { mutableStateOf(prefs?.getBoolean(SAVE_KEY, true) == true) }
     var history by remember { mutableStateOf(prefs?.getString(HISTORY_KEY, null)?.let(::readQueries).orEmpty()) }
     var editing by remember { mutableStateOf(false) }
@@ -61,9 +62,8 @@ fun Search(
 
     fun submit(input: String, accountSearch: Boolean = false) {
         closeEditor()
-        // A confirmed search expands the local, on-device suggestions with real feed data.
-        state.change(input, confirmed = true, expanded = true, accountSearch = accountSearch)
-        store(rememberQuery(history, input, saving))
+        state.submit(input, session, accountSearch)
+        if (prefs != null) store(rememberQuery(history, input, saving))
     }
 
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
@@ -103,8 +103,8 @@ fun Search(
         ChannelDirectory.prepare(host.resources)
     }
     // Keep YouTube's response only for this search screen. A late response never moves focus.
-    LaunchedEffect(account, state.text.isBlank()) {
-        if (account == null || state.text.isNotBlank() || accountQueries != null) return@LaunchedEffect
+    LaunchedEffect(account, session, state.text.isBlank()) {
+        if (account == null || state.text.isNotBlank() || !accountQueries.isNullOrEmpty()) return@LaunchedEffect
         val phrases = try {
             withTimeoutOrNull(12_000) { account.recentSearches() }.orEmpty()
         } catch (e: CancellationException) {
@@ -123,12 +123,17 @@ fun Search(
         request.started = true
         // Capture this profile's authorization once. Only a still-current request may report a fallback.
         // A replayed private phrase must not reach a third-party index, even on retry.
-        val access = if (request.fromAccount) ProviderAccess(wiki = false) else library.access
+        val useAccount = account != null && library.flag("youtubeSearch",false) &&
+            accountSearchAllowed(request.query,!request.delayed)
+        val access = if (request.fromAccount || useAccount) ProviderAccess(wiki = false) else library.access
         var fallback: String? = null
         val matches = try {
             if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
             else withContext(Dispatchers.IO) {
-                Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
+                suspend fun regular() = Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
+                if(useAccount) searchWithAccount(request.query, account::search, ::regular) {
+                    fallback = "Поиск с аккаунтом недоступен. Показаны общие результаты YouTube."
+                } else regular()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -139,7 +144,11 @@ fun Search(
         state.complete(request, pinMode, matches)
     }
 
-    val recent = if (library.signedIn) accountQueries.orEmpty() else if (saving) history else emptyList()
+    val recent = when {
+        session != null -> remember(session.phrases, accountQueries) { session.withYouTube(accountQueries.orEmpty()) }
+        saving -> history
+        else -> emptyList()
+    }
     fun remove() {
         if (prefs == null) return
         val at = state.recent
@@ -228,6 +237,7 @@ fun Search(
         change = { state.change(it, confirmed = false) },
         commit = { if (editing) submit(it) },
         dismiss = ::closeEditor, channelName = channelName,
-        accountSearches = account != null, loadingSearches = account != null && accountQueries == null
+        accountSearches = account != null, loadingSearches = account != null && accountQueries == null,
+        sessionCount = session?.phrases?.size ?: 0
     )
 }

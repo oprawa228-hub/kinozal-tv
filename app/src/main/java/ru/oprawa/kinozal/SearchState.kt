@@ -26,6 +26,23 @@ internal fun rememberQuery(list: List<String>, input: String, enabled: Boolean):
     return listOf(query) + list.filterNot { it.equals(query, ignoreCase = true) }.take(29)
 }
 
+// Owned by one Library, which is recreated on sign-in, channel change and sign-out.
+// Never share this list with the guest's saved queries or Android saved state.
+internal class SearchSession {
+    var phrases by mutableStateOf(emptyList<String>())
+        private set
+
+    fun submitted(input: String) {
+        val query = input.trim()
+        if (query.length !in 1..512 || query.any { it.isISOControl() }) return
+        phrases = rememberQuery(phrases, query, enabled = true)
+    }
+
+    // Keep the session first so a delayed account response cannot move the focused row.
+    fun withYouTube(confirmed: List<String>): List<String> =
+        (phrases + confirmed).distinctBy { it.lowercase() }
+}
+
 internal fun spokenQuery(success: Boolean, phrases: List<String>?): String? =
     if (success) phrases?.firstOrNull { it.isNotBlank() }?.trim() else null
 
@@ -108,6 +125,14 @@ class SearchState {
     internal fun nextRecent(lastIndex: Int, localHistory: Boolean) {
         if (recent < lastIndex) recent++
         else if (localHistory) focus = if (focus == SearchFocus.REMOVE) SearchFocus.CLEAR else SearchFocus.SAVE
+    }
+
+    internal fun submit(input: String, session: SearchSession?, accountSearch: Boolean = false) {
+        change(input, confirmed = true, expanded = true, accountSearch = accountSearch)
+        if (session != null) {
+            session.submitted(text)
+            recent = 0
+        }
     }
 
     internal fun change(value: String, confirmed: Boolean, expanded: Boolean = false, accountSearch: Boolean = false) {

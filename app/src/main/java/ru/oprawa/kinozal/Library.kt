@@ -86,6 +86,7 @@ fun resumePoint(pos: Long, length: Long, ended: Boolean): Long =
     if (ended || pos <= 0 || pos >= length - 1000) 0L else pos
 
 class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = false) {
+    internal val searchSession = SearchSession()
     internal val hasLegacyProfiles = !signedIn && (profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty())
     internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
     val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)

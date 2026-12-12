@@ -213,8 +213,14 @@ internal fun parseAccountSearches(response: JSONObject): List<String> {
         // Never infer a query from a watched video's title, ordinary autocomplete or related searches.
         val personal = when (kind) {
             "historySuggestionRenderer", "searchHistoryItemRenderer", "searchHistoryEntryRenderer" -> true
-            "searchSuggestionRenderer" -> node.opt("fromHistory") == true || node.opt("isHistory") == true ||
-                node.optJSONObject("icon").textAt("iconType") == "HISTORY"
+            "searchSuggestionRenderer" -> {
+                val origin = node.opt("fromHistory")
+                val previous = node.opt("isHistory")
+                // Autocomplete and previous searches can share a renderer. An explicit
+                // negative flag wins over presentation hints such as the clock icon.
+                origin != false && previous != false && (origin == true || previous == true ||
+                    node.optJSONObject("icon").textAt("iconType") in setOf("HISTORY", "SEARCH_HISTORY"))
+            }
             else -> return@forEachDetail false
         }
         if (personal && entries.size < 30) {
@@ -231,10 +237,16 @@ internal fun parseAccountSearches(response: JSONObject): List<String> {
 private fun JSONObject.searchTab(): String? {
     var params: String? = null
     forEachDetail { kind, node ->
-        if (kind != "tabRenderer" || node.optBoolean("selected")) return@forEachDetail false
-        val title = node.textAt("title").lowercase(Locale.ROOT)
-        if (title !in setOf("search history", "история поиска", "история запросов")) return@forEachDetail false
+        val label = when (kind) {
+            "tabRenderer" -> node.textAt("title")
+            "chipCloudChipRenderer", "chipViewModel" -> node.textAt("text")
+            else -> return@forEachDetail false
+        }
+        if (params != null || node.optBoolean("selected") || node.optBoolean("isSelected")) return@forEachDetail true
+        if (label.lowercase(Locale.ROOT) !in setOf("search history", "история поиска", "история запросов",
+                "recent searches", "недавние запросы")) return@forEachDetail false
         val endpoint = node.optJSONObject("endpoint") ?: node.optJSONObject("navigationEndpoint")
+            ?: node.optJSONObject("onTap")?.optJSONObject("innertubeCommand")
         val browse = endpoint?.optJSONObject("browseEndpoint") ?: return@forEachDetail false
         if (browse.opt("browseId") == "FEhistory") {
             params = (browse.opt("params") as? String)?.takeIf {
@@ -275,12 +287,18 @@ internal suspend fun loadAccountIdentity(tv: DetailsRequest, web: DetailsRequest
 
 internal suspend fun loadAccountSearches(tv: DetailsRequest, web: DetailsRequest): List<String> {
     for (request in listOf(tv, web)) {
-        val body = JSONObject().put("browseId", "FEhistory")
-        val page = request.read("browse", body) ?: continue
-        parseAccountSearches(page).takeIf { it.isNotEmpty() }?.let { return it }
-        val params = page.searchTab() ?: continue
-        val tab = request.read("browse", JSONObject().put("browseId", "FEhistory").put("params", params)) ?: continue
-        parseAccountSearches(tab).takeIf { it.isNotEmpty() }?.let { return it }
+        try {
+            val body = JSONObject().put("browseId", "FEhistory")
+            val page = request.read("browse", body) ?: continue
+            parseAccountSearches(page).takeIf { it.isNotEmpty() }?.let { return it }
+            val params = page.searchTab() ?: continue
+            val tab = request.read("browse", JSONObject().put("browseId", "FEhistory").put("params", params)) ?: continue
+            parseAccountSearches(tab).takeIf { it.isNotEmpty() }?.let { return it }
+        } catch (_: AccountSignInRequired) {
+            // Some TV endpoints reject an otherwise valid login. Retry the same read
+            // with the web client. Cancellation and an actual revoked login propagate.
+            currentCoroutineContext().ensureActive()
+        }
     }
     return emptyList()
 }

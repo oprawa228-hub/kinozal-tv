@@ -9,10 +9,24 @@ import java.io.IOException
 internal enum class HistoryState(val label: String) {
     READY("После начала воспроизведения Кинозал отправит просмотр и позицию в YouTube."),
     SENDING("Отправляем данные о просмотре…"),
-    RECEIVED("YouTube принял запрос. Проверьте историю в том же канале на телефоне."),
-    UNAVAILABLE("YouTube не дал данные для записи. Просмотр мог не сохраниться."),
-    FAILED("Не удалось отправить последний запрос. Проверьте подключение и активный канал.")
+    RECEIVED("Запрос отправлен. Подтверждения из истории YouTube пока нет."),
+    CHECKING("Проверяем, появился ли ролик в истории активного канала…"),
+    LISTED("Последний ролик виден в истории YouTube этого канала."),
+    ABSENT("Ролика пока нет среди последних просмотров YouTube. Сверьте канал и проверьте, включена ли история в YouTube."),
+    UNREADABLE("Запрос отправлен. Проверить список просмотров YouTube не удалось."),
+    ACCOUNT("YouTube не подтвердил канал. Проверьте аккаунт и при необходимости войдите снова."),
+    MISMATCH("Не удалось сверить активный канал для записи. Откройте настройки аккаунта и проверьте канал."),
+    PLAYER("YouTube не вернул данные воспроизведения для истории. Ролик можно смотреть."),
+    UNAVAILABLE("Сервис не предоставил данные для записи просмотра."),
+    DENIED("YouTube отклонил отправку. Проверьте выбранный канал и настройки истории YouTube."),
+    FAILED("Сбой соединения с YouTube. Проверьте сеть и повторите просмотр.")
 }
+
+internal class HistoryIssue(val state: HistoryState) : IOException()
+
+internal fun historyResult(items: List<Film>, id: String): HistoryState =
+    if(items.any { it.kind == Kind.VIDEO && it.youtube && it.id == id })
+        HistoryState.LISTED else HistoryState.ABSENT
 
 private val statKeys = setOf("cpn","st","et","cmt","final","rt","rtn","ver","c","cver","cbrver")
 private val paramName = Regex("[A-Za-z0-9._-]{1,80}")
@@ -36,7 +50,11 @@ private fun nonce(): String {
 
 // Keep YouTube's opaque parameters intact. Never use a server-supplied host/path for an
 // authenticated request. A seek reports only a real position, never a traversed interval.
-internal fun historyTarget(raw: String, id: String, cpn: String, event: WatchEvent): String {
+private fun seconds(ms: Long) = String.format(Locale.ROOT,"%.3f",ms/1000.0)
+
+internal fun historyTarget(raw: String, id: String, cpn: String, event: WatchEvent, version: String = TV_VERSION): String {
+    require(event.startMs in 0..event.positionMs && event.durationMs >= 0)
+    require(tvVersionPattern.matches(version) || webVersionPattern.matches(version))
     require(Resource(Kind.VIDEO,id).valid && noncePattern.matches(cpn) && raw.length in 1..16000)
     require(event.first || !event.live && event.positionMs > 0)
     val uri = runCatching { URI(raw) }.getOrNull() ?: throw IOException()
@@ -53,15 +71,18 @@ internal fun historyTarget(raw: String, id: String, cpn: String, event: WatchEve
     require(fields["docid"] == id && fields["ns"] == "yt")
     fields["cpn"] = cpn
     fields["ver"] = "2"
-    fields["c"] = "tvhtml5"
-    fields["cver"] = TV_VERSION
-    fields["cbrver"] = TV_VERSION
+    fields["c"] = if(webVersionPattern.matches(version)) "web" else "tvhtml5"
+    fields["cver"] = version
+    fields["cbrver"] = version
+    if(!event.live && event.durationMs > 0) fields["len"] = seconds(event.durationMs)
     if(event.first) {
+        if(!event.live) fields["cmt"] = seconds(event.startMs)
         fields["rt"] = "0"
         fields["rtn"] = "0"
     } else {
-        val time = String.format(Locale.ROOT,"%.3f",event.positionMs/1000.0)
-        for(field in listOf("st","et","cmt")) fields[field] = time
+        fields["st"] = seconds(event.startMs)
+        fields["et"] = seconds(event.positionMs)
+        fields["cmt"] = seconds(event.positionMs)
         if(event.final) fields["final"] = "1"
     }
     return (service + path + "?" + fields.entries.joinToString("&") { it.key + "=" + it.value })
@@ -70,20 +91,47 @@ internal fun historyTarget(raw: String, id: String, cpn: String, event: WatchEve
 
 internal fun historyAccepted(status: Int) = status in 200..299
 
+// Some TV responses put the session parameters only on the watch-time URL. Use only
+// these three keys from the same first-party, same-video response. Do not copy its host,
+// progress or any arbitrary query argument into the playback request.
+private fun trackingFields(url: String, id: String): Map<String,String> {
+    val parsed = runCatching { URI(url) }.getOrNull() ?: return emptyMap()
+    if(url.length > 16000 || parsed.scheme != "https" || parsed.rawPath != progressPath ||
+        parsed.rawAuthority !in setOf("www.youtube.com","s.youtube.com") || parsed.rawFragment != null)
+        return emptyMap()
+    val pairs = parsed.rawQuery?.split('&') ?: return emptyMap()
+    val fields = pairs.associate { it.substringBefore('=') to it.substringAfter('=',"") }
+    if(pairs.size != fields.size || fields["ns"] != "yt" || fields["docid"] != id) return emptyMap()
+    val keys = listOf("ei","vm","of")
+    if(keys.any { fields[it].isNullOrBlank() }) return emptyMap()
+    return fields.filterKeys { it in keys }
+}
+
 internal fun trackingData(response: JSONObject, videoId: String): JSONObject? {
     if(response.optJSONObject("playabilityStatus")?.optString("status","OK")?.let { it != "OK" } == true) return null
     if(response.optJSONObject("responseContext")?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut") == true)
         return null
     if(response.optJSONObject("videoDetails")?.optString("videoId") != videoId) return null
-    return response.optJSONObject("playbackTracking")?.takeIf {
-        !it.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl").isNullOrEmpty()
+    val data = response.optJSONObject("playbackTracking") ?: return null
+    val playback = data.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl").orEmpty()
+    val watchtime = data.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl").orEmpty()
+    val required = trackingFields(watchtime,videoId)
+    if(required.isEmpty()) return data.takeIf { playback.isNotEmpty() }
+    val raw = playback.ifEmpty { "$service$playbackPath?ns=yt&docid=$videoId" }
+    val supplied = raw.substringAfter('?', "").split('&').map { it.substringBefore('=') }
+    val url = buildString {
+        append(raw)
+        for((key,value) in required) if(key !in supplied) append("&$key=$value")
     }
+    return JSONObject().put("videostatsPlaybackUrl",JSONObject().put("baseUrl",url))
+        .put("videostatsWatchtimeUrl",JSONObject().put("baseUrl",watchtime))
 }
 
 internal class HistorySender(
     private val id: String,
-    private val read: suspend () -> JSONObject?,
-    private val send: suspend (String) -> Unit
+    private val read: suspend (String) -> JSONObject?,
+    private val send: suspend (String) -> Unit,
+    private val version: () -> String = { TV_VERSION }
 ) {
     private val cpn = nonce()
     private var data: JSONObject? = null
@@ -93,13 +141,13 @@ internal class HistorySender(
         if(event.first) {
             check(!started)
             started = true
-            val result = checkNotNull(read())
+            val result = read(cpn) ?: throw HistoryIssue(HistoryState.UNAVAILABLE)
             val base = result.getJSONObject("videostatsPlaybackUrl").getString("baseUrl")
-            send(historyTarget(base,id,cpn,event))
+            send(historyTarget(base,id,cpn,event,version()))
             if(!event.live) data = result
         } else {
             val base = checkNotNull(data).getJSONObject("videostatsWatchtimeUrl").getString("baseUrl")
-            send(historyTarget(base,id,cpn,event))
+            send(historyTarget(base,id,cpn,event,version()))
         }
     }
 }

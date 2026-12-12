@@ -279,6 +279,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     override fun onRenderedFirstFrame() {
         if (firstFrame || player.currentMediaItem?.mediaId != film.id) return
         firstFrame = true
+        history?.samplePlayer()
         if (guest) library.watched(film)
         reportGuest("Media3 firstFrameMs=${clockMs() - started} position=${player.currentPosition} duration=${player.duration} live=${player.isCurrentMediaItemLive}")
     }
@@ -328,7 +329,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
-        if (playbackState != Player.STATE_READY) history?.interrupt()
+        if (playbackState != Player.STATE_READY && playbackState != Player.STATE_ENDED) history?.interrupt()
         ended = playbackState == Player.STATE_ENDED
         playing = player.playWhenReady && !ended
         if (playbackState == Player.STATE_BUFFERING) bufferingSince = clockMs()
@@ -400,7 +401,12 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     fun release() {
         disposed = true
-        history?.let { if (library.signedIn && library.flag("youtubeHistory",false)) it.finish() else it.cancel() }
+        history?.let {
+            if (library.signedIn && library.flag("youtubeHistory",false)) {
+                if (player.isPlaying) it.samplePlayer()
+                it.finish()
+            } else it.cancel()
+        }
         save()
         reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame")
         player.removeListener(this)
@@ -413,12 +419,17 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         messageUntil = clockMs() + 2000
     }
 
+    private fun WatchHistory.samplePlayer(now: Long = clockMs(), at: Long = player.currentPosition,
+                                         length: Long = player.duration) {
+        sample(now, at, firstFrame && player.currentMediaItem?.mediaId == film.id,
+            player.isPlaying && error == null, live, length)
+    }
+
     fun tick(segments: List<Segment>) {
         val now = clockMs()
         position = player.currentPosition.coerceAtLeast(0)
         duration = player.duration.coerceAtLeast(0)
-        history?.sample(now, position, firstFrame && player.currentMediaItem?.mediaId == film.id,
-            player.isPlaying && error == null, live)
+        history?.samplePlayer(now, position, duration)
         val isReady = player.playbackState == Player.STATE_READY
         buffering = player.playbackState == Player.STATE_BUFFERING && now - bufferingSince > 500
         if (live) liveDelay = player.currentLiveOffset.coerceAtLeast(0)

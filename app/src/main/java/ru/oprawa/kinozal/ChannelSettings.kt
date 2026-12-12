@@ -53,10 +53,12 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
     }
     val status by tv.historyStatus.collectAsState()
     val enabled = h.lib.flag("youtubeHistory",false)
+    LaunchedEffect(tv,enabled) { if(enabled) tv.verifyHistory() }
     val choices = profiles.filterNot { it.selected }
-    val last = choices.size + 2
+    val search = h.lib.flag("youtubeSearch",false)
+    val last = choices.size + 3
     val focus = cursor.coerceIn(0,last)
-    val target = choices.getOrNull(focus-1)
+    val target = choices.getOrNull(focus-2)
     RemoteHandler { key ->
         if(busy && key == Remote.BACK) {
             pending?.cancel()
@@ -72,6 +74,7 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                     h.lib.set("youtubeHistory",!enabled)
                     if(enabled) tv.resetHistory()
                 }
+                focus == 1 -> h.lib.set("youtubeSearch",!search)
                 target != null -> {
                     failed = false
                     pending = scope.launch {
@@ -95,7 +98,7 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
             Spacer(Modifier.height(7.dp))
             val first = (focus-4).coerceIn(0,(last-5).coerceAtLeast(0))
             for(i in first..minOf(first+5,last)) {
-                val channel = choices.getOrNull(i-1)?.identity
+                val channel = choices.getOrNull(i-2)?.identity
                 val lit = i == focus
                 Row(Modifier.fillMaxWidth().height(51.dp).highlight(lit)
                     .background(if(lit) White else Panel,Corner).padding(horizontal=15.dp),
@@ -103,12 +106,16 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                     if(channel != null) Avatar(channel.portrait(),29)
                     val title = when(i) {
                         0 -> "История просмотров"
+                        1 -> "Поиск с аккаунтом"
                         last-1 -> "Сменить аккаунт по QR-коду"
                         last -> "Отключить YouTube"
                         else -> checkNotNull(channel).name
                     }
                     Label(title,16,if(lit) Base else White,lit,modifier=Modifier.weight(1f))
-                    if(i==0) Label(if(enabled) "Вкл" else "Выкл",15,if(lit) Panel else Muted)
+                    if(i<2) {
+                        val on = if(i==0) enabled else search
+                        Label(if(on) "Вкл" else "Выкл",15,if(lit) Panel else Muted)
+                    }
                 }
             }
             if(last > 5) Label("${focus+1} из ${last+1}",14,Muted)
@@ -125,6 +132,8 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                 failed -> "YouTube не подтвердил смену. Сохранён прежний канал. Можно войти заново по QR-коду."
                 focus == 0 && enabled -> status.label
                 focus == 0 -> "Кинозал не отправляет просмотры и позиции в YouTube. Нажмите ОК, чтобы включить."
+                focus == 1 && search -> "Подтверждённые запросы идут в YouTube от этого канала. Их сохранение зависит от настроек YouTube."
+                focus == 1 -> "Нажмите ОК, чтобы искать от имени канала. YouTube может сохранить отправленные фразы в истории поиска."
                 target != null -> "Нажмите ОК, чтобы открыть подписки, историю и рекомендации этого канала."
                 focus == last -> "Для повторного подключения потребуется подтверждение с телефона."
                 else -> "Выберите нужный канал на телефоне, если Google предложит выбор. Текущий вход сохранится до подтверждения."

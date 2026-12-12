@@ -76,7 +76,7 @@ class WatchTransportTest {
         assertEquals("/api/stats/playback", URI(target).rawPath)
         assertEquals(mapOf(
             "ns" to "yt", "docid" to id, "opaque" to opaque, "cpn" to nonce, "ver" to "2",
-            "c" to "tvhtml5", "cver" to TV_VERSION, "cbrver" to TV_VERSION, "rt" to "0", "rtn" to "0"
+            "c" to "tvhtml5", "cver" to TV_VERSION, "cbrver" to TV_VERSION, "cmt" to "1.500", "rt" to "0", "rtn" to "0"
         ), fields(target))
     }
 
@@ -153,7 +153,7 @@ class WatchTransportTest {
         val cpn = fields(sent.first()).getValue("cpn")
         assertTrue(cpn.matches(Regex("[a-zA-Z0-9_-]{16}")))
         assertEquals(listOf(cpn,cpn,cpn),sent.map { fields(it)["cpn"] })
-        assertEquals(listOf(null,"72.005","3.040"),sent.map { fields(it)["cmt"] })
+        assertEquals(listOf("1.500","72.005","3.040"),sent.map { fields(it)["cmt"] })
         sender().report(start)
         assertNotEquals(cpn, fields(sent.last())["cpn"])
     }
@@ -217,7 +217,7 @@ class WatchTransportTest {
         sender.report(start)
         assertTrue(runCatching { sender.report(point) }.exceptionOrNull() is IOException)
         sender.report(end)
-        assertEquals(listOf(null,"72.005","3.040"),requests.map { fields(it)["cmt"] })
+        assertEquals(listOf("1.500","72.005","3.040"),requests.map { fields(it)["cmt"] })
         assertEquals(1,requests.map { fields(it)["cpn"] }.distinct().size)
     }
 }

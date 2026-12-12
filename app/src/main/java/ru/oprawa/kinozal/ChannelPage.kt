@@ -1,0 +1,152 @@
+package ru.oprawa.kinozal
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+internal enum class ChannelAction { FOLLOW, SECTION, SEARCH, ORDER }
+
+internal fun channelActions(connected: Boolean, section: ChannelSection, hasItems: Boolean): List<ChannelAction> = buildList {
+    if(!connected) add(ChannelAction.FOLLOW)
+    add(ChannelAction.SECTION)
+    if(hasItems && section != ChannelSection.PLAYLISTS) {
+        add(ChannelAction.SEARCH)
+        add(ChannelAction.ORDER)
+    }
+}
+
+internal fun channelItems(section: ChannelSection, current: List<Film>, more: List<Film>): List<Film> {
+    val items = (current + more).distinctBy { it.key }
+    if(section == ChannelSection.PLAYLISTS) return items
+    return chronologicalSubscriptions(items).sortedByDescending { it.live }
+}
+
+internal class ChannelScreen {
+    var catalog by mutableStateOf<ChannelCatalog?>(null)
+    var section by mutableStateOf(ChannelSection.VIDEOS)
+    var choosing by mutableIntStateOf(-1)
+    val sections get() = catalog?.sections.orEmpty()
+    val pages = mutableStateMapOf<ChannelSection,ChannelBatch>()
+    val active get() = pages[section]
+    var failedMore by mutableStateOf(false)
+    var retryMore by mutableIntStateOf(0)
+    var loading by mutableStateOf(false)
+}
+
+internal fun HomeState.handleSectionChoice(key: Remote) {
+    val page = channelScreen
+    val choices = page.sections
+    if(choices.isEmpty()) { page.choosing = -1; return }
+    when(key) {
+        Remote.LEFT,Remote.BACK -> page.choosing = -1
+        Remote.UP -> page.choosing = (page.choosing-1).coerceAtLeast(0)
+        Remote.DOWN -> page.choosing = (page.choosing+1).coerceAtMost(choices.lastIndex)
+        Remote.OK,Remote.RIGHT -> {
+            val selected = choices.getOrNull(page.choosing) ?: return
+            if(page.section != selected) {
+                page.section = selected
+                page.failedMore = false
+                oldest = false
+                failure = false
+            }
+            page.choosing = -1
+            if(key == Remote.RIGHT && grid().isNotEmpty()) area = Area.GRID
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+internal fun ChannelBrand(h: HomeState, item: Film) {
+    val catalog = h.channelScreen.catalog
+    val channel = catalog?.owner ?: item
+    val art = catalog?.banner.orEmpty()
+    val banner = channel.copy(thumb=art,title="")
+    Column(Modifier.fillMaxWidth().padding(bottom=4.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        if(art.isNotEmpty() && posterRequest(banner) != null)
+            Poster(banner,Modifier.fillMaxWidth().height(50.dp).clip(Corner))
+        else Box(Modifier.fillMaxWidth().height(38.dp).clip(Corner).background(
+            Brush.horizontalGradient(listOf(Color(0xff26343d),Panel,Color(0xff41343c)))))
+        Row(Modifier.fillMaxWidth().padding(start=4.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            Avatar(channel,42)
+            Label(channel.title,15,bold=true,lines=2,modifier=Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+internal fun ChannelContent(h: HomeState) {
+    if(!h.inChannel) return
+    val owner = h.collection ?: return
+    val screen = h.channelScreen
+    val section = screen.section
+    val group = h.group
+    LaunchedEffect(screen,section,h.retry) {
+        h.failure = false
+        h.accountError = ""
+        h.busy = screen.active == null
+        screen.failedMore = false
+        try {
+            if(screen.active != null) return@LaunchedEffect
+            val result = try {
+                val catalog = screen.catalog ?: channelDirectory(owner).also { screen.catalog = it }
+                if(section !in catalog.sections) {
+                    screen.section = catalog.sections.first()
+                    return@LaunchedEffect
+                }
+                catalog.load(section)
+            } catch(e: CancellationException) { throw e }
+            catch(e: Exception) {
+                if(section != ChannelSection.VIDEOS) throw e
+                val recent = Catalog.videos(owner).filter { it.kind == Kind.VIDEO &&
+                    (it.channelId.isBlank() || it.channelId == owner.id) && !it.live && !it.short }
+                if(recent.isEmpty()) throw e
+                ChannelBatch(recent,null)
+            }
+            ensureActive()
+            if(!h.inChannel || h.channelScreen !== screen || screen.section != section) return@LaunchedEffect
+            screen.pages[section] = ChannelBatch(channelItems(section,emptyList(),result.items),result.next)
+            if(h.grid().isEmpty() && h.area == Area.GRID) h.area = Area.LIST
+        } catch(e: CancellationException) { throw e }
+        catch(_: Exception) {
+            if(h.group == group) {
+                h.failure = true
+                h.accountError = "Не удалось открыть раздел канала"
+                if(h.area == Area.GRID) h.area = Area.LIST
+            }
+        } finally { if(h.group == group) h.busy = false }
+    }
+
+    val page = screen.active
+    val cursor = page?.next
+    val rows = h.grid()
+    val index = h.index(rows)
+    val nearEnd = h.area == Area.GRID && rows.isNotEmpty() &&
+        (if(h.oldest) index < 6 else index >= rows.size-6)
+    LaunchedEffect(screen,section,cursor,nearEnd,screen.retryMore) {
+        if(!nearEnd || cursor == null || screen.failedMore) return@LaunchedEffect
+        val catalog = screen.catalog ?: return@LaunchedEffect
+        screen.loading = true
+        try {
+            val next = catalog.load(section,cursor)
+            val combined = withContext(Dispatchers.Default) { channelItems(section,page.items,next.items) }
+            ensureActive()
+            if(h.group != group || screen.active !== page) return@LaunchedEffect
+            val before = h.grid()
+            h.select(before,h.index(before))
+            screen.pages[section] = ChannelBatch(combined,next.next.takeIf { combined.size > page.items.size })
+        } catch(e: CancellationException) { throw e }
+        catch(_: Exception) {
+            screen.failedMore = true
+            h.message = "Не удалось загрузить ещё. Нажмите стрелку у края списка."
+        } finally { screen.loading = false }
+    }
+}

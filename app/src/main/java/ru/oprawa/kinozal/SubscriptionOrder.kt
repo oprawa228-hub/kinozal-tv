@@ -84,6 +84,31 @@ private fun labelTime(label: String, now: ZonedDateTime): Long? {
     }
 }
 
+// The extractor may supply a rounded date for "1 year ago". Don't turn it into a
+// fictitious day of the month. Compact English durations also fit TV metadata rows.
+internal fun relativeUploadLabel(text: String): String {
+    val label = text.lowercase(Locale.ROOT).replace(space," ").trim()
+    val parts = elapsed.find(label)?.destructured ?: return text
+    val (count,name) = parts
+    val amount = count.toLongOrNull() ?: if(name in singular) 1L else return text
+    val unit = when(intervals[name]) {
+        ChronoUnit.SECONDS -> "сек."
+        ChronoUnit.MINUTES -> "мин."
+        ChronoUnit.HOURS -> "ч."
+        ChronoUnit.DAYS -> "дн."
+        ChronoUnit.WEEKS -> "нед."
+        ChronoUnit.MONTHS -> "мес."
+        ChronoUnit.YEARS -> when {
+            amount % 100 in 11..14 -> "лет"
+            amount % 10 == 1L -> "год"
+            amount % 10 in 2..4 -> "года"
+            else -> "лет"
+        }
+        else -> return text
+    }
+    return "$amount $unit назад"
+}
+
 internal fun subscriptionDateLabel(text: String): Boolean = labelTime(text, ZonedDateTime.now()) != null
 
 internal fun chronologicalSubscriptions(items: List<Film>, now: Long = System.currentTimeMillis()): List<Film> {

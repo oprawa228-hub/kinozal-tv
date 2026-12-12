@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -182,15 +183,21 @@ fun Avatar(film: Film, diameter: Int = 26) {
 @Composable
 internal fun RichCard(
     film: Film, focused: Boolean, lib: Library, modifier: Modifier,
-    compact: Boolean = false, overlay: Boolean = false
+    compact: Boolean = false, overlay: Boolean = false, split: SplitGridSize? = null
 ) {
     val channel = film.kind == Kind.CHANNEL
     val playlist = film.kind == Kind.PLAYLIST
     val length = lib.duration(film)
     val pos = lib.start(film)
-    val date = if (film.live || film.kind != Kind.VIDEO) "" else ageOf(film).ifEmpty { film.publishedText }
-    Column(modifier.highlight(focused)) {
-        Box(Modifier.fillMaxWidth().heightIn(max=if(compact) 159.dp else 156.dp).aspectRatio(16f/9)
+    val date = if (film.live || film.kind != Kind.VIDEO) "" else if(split != null && film.publishedText.isNotBlank())
+        relativeUploadLabel(film.publishedText) else ageOf(film).ifEmpty { film.publishedText }
+    // On the split screen the row already budgets the thumbnail and caption. Imposing
+    // a second aspect ratio with a smaller max height lets Compose draw over the avatar.
+    val cover = if(split != null) Modifier.fillMaxWidth().height(split.poster.dp)
+        else Modifier.fillMaxWidth().heightIn(max=if(compact) 159.dp else 156.dp).aspectRatio(16f/9)
+    val bounds = if(split != null) Modifier.clipToBounds() else Modifier
+    Column(modifier.highlight(focused).then(bounds)) {
+        Box(cover
             .clip(Corner).then(if(focused) Modifier.border(3.dp,White,Corner) else Modifier)) {
             if (channel) {
                 Box(Modifier.fillMaxSize().background(coverGradient),contentAlignment=Alignment.Center) {
@@ -211,11 +218,13 @@ internal fun RichCard(
             if(pos > 0 && length > 0) Meter(pos.toFloat()/length,
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(.94f).padding(bottom=4.dp).height(3.dp))
         }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            if(!channel && film.author.isNotBlank()) Avatar(film, if(overlay) 25 else 30)
+        Spacer(Modifier.height(if(split != null) SplitCaptionGap.dp else 8.dp))
+        Row(Modifier.fillMaxWidth().then(bounds),horizontalArrangement=Arrangement.spacedBy(8.dp),
+            verticalAlignment=Alignment.Top) {
+            if(!channel && (film.author.isNotBlank() || split != null && film.authorThumb.isNotBlank()))
+                Avatar(film, if(overlay) 25 else 30)
             Column(Modifier.weight(1f)) {
-                Label(film.title,if(overlay) 14 else 15, White, true, 2)
+                Label(film.title,if(overlay) 14 else 15, White, true, split?.titleLines ?: 2)
                 if(!channel) Row(Modifier.fillMaxWidth().padding(top=3.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(film.author.isNotBlank()) Label(film.author,13,if(focused) White else Muted,

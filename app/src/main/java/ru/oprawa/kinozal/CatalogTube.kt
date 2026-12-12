@@ -8,10 +8,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.InfoItem
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
@@ -21,11 +24,12 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.net.URI
+import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 
 private val tubeSlots = Semaphore(2)
 
-// Called only from Catalog's IO context. Never propagate response bodies or request URLs.
+// Share the IO budget between channel tabs and the guest catalogue. Don't expose request URLs.
 private suspend fun <T> fromTube(load: () -> T): T = tubeSlots.withPermit {
     currentCoroutineContext().ensureActive()
     try {
@@ -41,9 +45,19 @@ private suspend fun <T> fromTube(load: () -> T): T = tubeSlots.withPermit {
     }
 }
 
-private fun String?.ownerId() = resource(orEmpty())?.takeIf { it.kind == Kind.CHANNEL }?.id.orEmpty()
-private fun List<Image>?.imageUrl() = orEmpty().filter {
-    it.url.startsWith("https://")
+private fun String?.ownerId(): String {
+    val value = orEmpty()
+    val path = value.removePrefix("/").removePrefix("channel/").substringBefore('/')
+    if (Resource(Kind.CHANNEL,path).valid) return path
+    return resource(value)?.takeIf { it.kind == Kind.CHANNEL }?.id.orEmpty()
+}
+private fun List<Image>?.imageUrl() = orEmpty().asSequence().filter { image ->
+    val url = image.url
+    if(url.length !in 1..8192) return@filter false
+    val uri = runCatching { URI(url) }.getOrNull() ?: return@filter false
+    val host = uri.host?.lowercase() ?: return@filter false
+    uri.scheme == "https" && uri.userInfo == null && uri.port in setOf(-1,443) &&
+        listOf("ytimg.com","ggpht.com","googleusercontent.com").any { host == it || host.endsWith(".$it") }
 }.maxByOrNull { it.width }?.url.orEmpty()
 
 private fun StreamType?.isLive() = this == StreamType.LIVE_STREAM || this == StreamType.AUDIO_LIVE_STREAM
@@ -61,16 +75,136 @@ internal fun StreamInfoItem.catalogVideo(owner: Film? = null): Film? {
     val live = streamType.isLive()
     return Film(ref.id, name, uploaderName.orEmpty().ifBlank { channel?.title.orEmpty() },
         live = live, length = milliseconds(duration, live),
-        thumb = "https://i.ytimg.com/vi/${ref.id}/hqdefault.jpg",
+        thumb = thumbnails.imageUrl().ifEmpty { "https://i.ytimg.com/vi/${ref.id}/hqdefault.jpg" },
         channelId = uploaderId.ifBlank { channel?.id.orEmpty() },
         info = shortDescription.orEmpty().take(5000), published = uploadDate?.instant?.toEpochMilli() ?: 0L,
-        short = isShortFormContent || "/shorts/" in url)
+        short = isShortFormContent || "/shorts/" in url,
+        publishedText = textualUploadDate.orEmpty().take(100),
+        authorThumb = uploaderAvatars.imageUrl().ifBlank { channel?.thumb.orEmpty() })
 }
 
 private fun ChannelInfo.asChannel(): Film {
     require(Resource(Kind.CHANNEL, id).valid && name.isNotBlank())
     return Film(id, name, name, kind = Kind.CHANNEL, channelId = id,
         thumb = avatars.imageUrl(), info = description.orEmpty().take(5000))
+}
+
+internal enum class ChannelSection(val label: String) {
+    VIDEOS("Видео"), LIVE("Эфиры"), SHORTS("Shorts"), PLAYLISTS("Плейлисты")
+}
+
+private val ChannelSection.filterName: String get() = when(this) {
+    ChannelSection.VIDEOS -> ChannelTabs.VIDEOS
+    ChannelSection.LIVE -> ChannelTabs.LIVESTREAMS
+    ChannelSection.SHORTS -> ChannelTabs.SHORTS
+    ChannelSection.PLAYLISTS -> ChannelTabs.PLAYLISTS
+}
+
+internal class ChannelBatch(val items: List<Film>, val next: Page?)
+
+/** A tab handler can include the first page. Keep the actual handler returned by NewPipe. */
+internal class ChannelCatalog(
+    val owner: Film,
+    val banner: String,
+    private val serviceId: Int,
+    private val tabs: Map<ChannelSection,ListLinkHandler>
+) {
+    val sections = tabs.keys.toList()
+
+    // Let callers retry a failed page. A different channel or section must never consume its cursor.
+    private val cursors = WeakHashMap<Page,ChannelSection>()
+
+    @Synchronized internal fun handler(section: ChannelSection, next: Page?): ListLinkHandler {
+        if(next != null && cursors[next] != section) throw IOException("Страница из другого раздела")
+        return tabs[section] ?: throw IOException("Этот раздел недоступен")
+    }
+
+    internal fun batch(section: ChannelSection, entries: List<InfoItem>, next: Page?,
+                       errors: List<Throwable>, previous: Page? = null): ChannelBatch {
+        checkCancellation(errors)
+        val rows = entries.asSequence().filter { it.serviceId == serviceId }.mapNotNull { item ->
+            when(section) {
+                ChannelSection.PLAYLISTS -> (item as? PlaylistInfoItem)?.channelPlaylist(owner)
+                else -> (item as? StreamInfoItem)?.catalogVideo(owner)?.let { video ->
+                    when(section) {
+                        ChannelSection.SHORTS -> if(video.live) null else video.copy(short = true)
+                        // Completed broadcasts can arrive as ordinary VIDEO_STREAMs on the Live tab.
+                        ChannelSection.LIVE -> video.takeUnless { it.short }
+                        else -> video.takeUnless { it.short || it.live }
+                    }
+                }
+            }
+        }.distinctBy { it.key }.toList()
+        val more = next?.takeIf { Page.isValid(it) && !it.repeats(previous) }
+        if(rows.isEmpty() && more == null && errors.isNotEmpty()) throw IOException("Не удалось открыть раздел")
+        if(more != null) synchronized(this) { cursors[more] = section }
+        return ChannelBatch(rows,more)
+    }
+}
+
+private fun checkCancellation(errors: List<Throwable>) {
+    for (error in errors) if (error is CancellationException) throw error
+}
+
+private fun Page.repeats(previous: Page?): Boolean = previous != null &&
+    (this === previous || url == previous.url && id == previous.id && ids == previous.ids &&
+        body.contentEquals(previous.body))
+
+private fun PlaylistInfoItem.channelPlaylist(owner: Film): Film? {
+    val ref = resource(url.orEmpty())?.takeIf { it.kind == Kind.PLAYLIST } ?: return null
+    if(name.isNullOrBlank() || playlistType?.let { it != PlaylistInfo.PlaylistType.NORMAL } == true) return null
+    val author = uploaderUrl.ownerId()
+    if(author.isNotEmpty() && author != owner.id) return null
+    return Film(ref.id,name,uploaderName.orEmpty().ifBlank { owner.title },kind=Kind.PLAYLIST,
+        channelId=owner.id,thumb=thumbnails.imageUrl(),authorThumb=owner.thumb)
+}
+
+internal fun ChannelInfo.channelCatalog(requested: Film): ChannelCatalog {
+    checkCancellation(errors.orEmpty())
+    if(!requested.youtube || requested.kind != Kind.CHANNEL || id != requested.id ||
+        !Resource(Kind.CHANNEL,id).valid || name.isNullOrBlank()) throw IOException("Канал недоступен")
+    val owner = asChannel().let { profile ->
+        profile.copy(thumb=profile.thumb.ifBlank { posterRequest(requested)?.primary.orEmpty() },
+            info=profile.info.ifBlank { requested.info })
+    }
+    val handles = linkedMapOf<ChannelSection,ListLinkHandler>()
+    for(section in ChannelSection.entries) {
+        val handle = tabs.orEmpty().firstOrNull { tab ->
+            section.filterName in tab.contentFilters.orEmpty() &&
+                listOf(tab.id,tab.url).none { it.ownerId().let { target -> target.isNotEmpty() && target != id } }
+        }
+        if(handle != null) handles[section] = handle
+    }
+    if(handles.isEmpty()) throw IOException("Разделы канала недоступны")
+    return ChannelCatalog(owner,banners.imageUrl(),serviceId,handles)
+}
+
+internal suspend fun channelDirectory(owner: Film): ChannelCatalog = fromTube {
+    require(owner.youtube && owner.kind == Kind.CHANNEL && Resource(Kind.CHANNEL,owner.id).valid)
+    ChannelInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/channel/${owner.id}").channelCatalog(owner)
+}
+
+internal suspend fun ChannelCatalog.load(section: ChannelSection, next: Page? = null): ChannelBatch {
+    suspend fun read(page: Page?): ChannelBatch {
+        val handle = handler(section,page)
+        return fromTube {
+            if(page == null) {
+                val first = ChannelTabInfo.getInfo(ServiceList.YouTube,handle)
+                batch(section,first.relatedItems.orEmpty(),first.nextPage,first.errors.orEmpty())
+            } else {
+                val more = ChannelTabInfo.getMoreItems(ServiceList.YouTube,handle,page)
+                batch(section,more.items.orEmpty(),more.nextPage,more.errors.orEmpty(),page)
+            }
+        }
+    }
+    // An entire page may contain only scheduled/premium entries. Keep a strict request cap.
+    var result = read(next)
+    repeat(2) {
+        val cursor = result.next ?: return result
+        if(result.items.isNotEmpty()) return result
+        result = read(cursor)
+    }
+    return result
 }
 
 internal suspend fun tubeChannel(handle: String): Film = fromTube {

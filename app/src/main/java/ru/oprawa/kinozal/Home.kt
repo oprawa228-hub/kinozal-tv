@@ -11,9 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.*
+import kotlin.math.ceil
 
 @Composable
 private fun Feeds(h: HomeState) {
@@ -48,11 +50,13 @@ private fun Feeds(h: HomeState) {
         h.fetched.remove("subs/all")
     }
     LaunchedEffect(h.area,h.page,h.grid().size) {
-        if(h.inChannel && h.grid().isEmpty()) h.collectionAction = 0
+        if(h.inChannel) h.collectionAction = h.collectionAction.coerceIn(0,h.channelActions.lastIndex)
         if(h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION) && h.area == Area.GRID && h.grid().isEmpty()) h.area = Area.LIST
         if(h.area == Area.WALL && h.picks().isEmpty()) h.home()
     }
     LaunchedEffect(current,owners,h.retry,access) {
+        // ChannelContent owns all channel requests and their loading/error state.
+        if(h.inChannel) return@LaunchedEffect
         h.failure = false
         h.busy = false
         val toLoad: List<Film> = when(h.page) {
@@ -125,6 +129,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
         else AccountScreen(false, tv::login, tv::logout, h.identity) { h.area = h.beforeAccount }
         return
     }
+    ChannelContent(h)
     if(h.connected) PersonalFeeds(h,tv) else Feeds(h)
     if(h.page == Page.HOME) HomeDiscovery(h)
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
@@ -163,9 +168,10 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val expanded = h.area == Area.MENU
             val split = h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION)
             val wide = expanded || split
-            val width by animateDpAsState(if(wide) 265.dp else 67.dp,
+            val width by animateDpAsState(if(wide) CatalogPaneWidth else CatalogRailWidth,
                 animationSpec=tween(if(lib.flag("motion")) 192 else 0),label="rail")
-            Box(Modifier.fillMaxSize().padding(start=if(split) 265.dp else width)) {
+            val inset = if(split) CatalogPaneWidth else width
+            Box(Modifier.fillMaxSize().padding(start=inset).then(if(split) Modifier.clipToBounds() else Modifier)) {
                 when(h.page) {
                     Page.HOME -> if(h.area == Area.WALL || (expanded && h.origin==Area.WALL)) {
                         Grid(h,"Для вас",3)
@@ -175,11 +181,11 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                     } else Hero(h,true)
                     Page.LIBRARY -> Grid(h,h.shelvesShown.values.elementAt(h.shelf),2)
                     Page.SUBS -> Grid(h,h.selectedChannel?.title ?: "Новое в подписках",2)
-                    Page.COLLECTION -> Grid(h,h.collection?.title.orEmpty(),2)
+                    Page.COLLECTION -> Grid(h,if(h.inChannel) h.channelScreen.section.label else h.collection?.title.orEmpty(),2)
                     else -> Grid(h,h.page.title,3)
                 }
             }
-            Row(Modifier.width(if(split) 265.dp else width).clipToBounds()) {
+            Row(Modifier.width(inset).clipToBounds()) {
                 Box(Modifier.wrapContentWidth(Alignment.Start,unbounded=true)) {
                     Rail(h,expanded)
                 }
@@ -269,12 +275,48 @@ private fun Heading(title:String, clock:Boolean) {
 }
 
 @Composable
-private fun CardRow(h:HomeState, data:List<Film>, count:Int, focus:Int) {
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+private fun CardRow(h:HomeState, data:List<Film>, count:Int, focus:Int, split: SplitGridSize? = null) {
+    val row = if(split != null) Modifier.height(split.row.dp).clipToBounds() else Modifier
+    Row(Modifier.fillMaxWidth().then(row),horizontalArrangement=Arrangement.spacedBy(if(split != null) SplitGap.dp else 16.dp)) {
         repeat(count) { i ->
             val film = data.getOrNull(i)
-            if(film != null) key(film) { RichCard(CardDetails(h,film), focus == i,h.lib,Modifier.weight(1f),count==2) }
+            if(film != null) key(film) {
+                RichCard(CardDetails(h,film), focus == i,h.lib,Modifier.weight(1f),count==2,split=split)
+            }
             else Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+private const val SplitGap = 18
+private const val SplitRowGap = 14
+internal const val SplitCaptionGap = 8
+internal data class SplitGridSize(val row: Float, val poster: Float, val titleLines: Int)
+
+/** Dp available below the heading. Both rows reserve the same caption even before metadata arrives. */
+internal fun splitGridSize(width: Float, height: Float, fontScale: Float): SplitGridSize {
+    val row = (height - SplitRowGap - 8f).coerceAtLeast(0f) / 2
+    val naturalPoster = (width - SplitGap).coerceAtLeast(0f) / 2 * 9f / 16
+    // Label uses 1.2 line spacing. Allow for separate rounding of both labels and the row.
+    fun caption(lines: Int) = maxOf(30f, ceil(18f * fontScale) * lines + 3f + ceil(15.6f * fontScale) + 2f)
+    val lines = if(naturalPoster + SplitCaptionGap + caption(2) <= row) 2 else 1
+    val poster = minOf(naturalPoster,(row - SplitCaptionGap - caption(lines)).coerceAtLeast(0f))
+    return SplitGridSize(row,poster,lines)
+}
+
+@Composable
+internal fun SplitVideoRows(
+    h: HomeState, items: List<Film>, index: Int, focused: Boolean, modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
+        val size = splitGridSize(maxWidth.value,maxHeight.value,LocalDensity.current.fontScale)
+        val first = (index / 2 - 1).coerceAtLeast(0) * 2
+        Column(verticalArrangement=Arrangement.spacedBy(SplitRowGap.dp)) {
+            repeat(2) { row ->
+                val start = first + row * 2
+                if(start < items.size) CardRow(h,items.subList(start,minOf(start+2,items.size)),2,
+                    if(focused) index-start else -1,split=size)
+            }
         }
     }
 }
@@ -302,11 +344,13 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
             Spacer(Modifier.height(40.dp))
             Label(text,18,Muted,lines=3)
             if(h.failure || h.page==Page.SHORTS && h.feedFailed) { Spacer(Modifier.height(15.dp)); Chip("Повторить",h.area == Area.LIST || h.area == Area.GRID) }
+        } else if(columns == 2) {
+            SplitVideoRows(h,items,index,active)
         } else for(row in 0..1) {
             val at = first + row*columns
             if(at < items.size) {
                 CardRow(h,items.drop(at).take(columns),columns,if(active) index-at else -1)
-                Spacer(Modifier.height(if(columns == 2) 12.dp else 16.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }

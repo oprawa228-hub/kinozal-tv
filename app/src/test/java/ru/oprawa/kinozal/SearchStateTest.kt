@@ -49,6 +49,62 @@ class SearchStateTest {
         assertEquals(SearchFocus.FIELD, state.focus)
     }
 
+    @Test fun accountSessionRecordsOnlySubmittedQueriesAndSurvivesReopeningSearch() {
+        val session = SearchSession()
+        val first = SearchState()
+        first.change("набираю", confirmed = false)
+        first.complete(first.pending!!, false, listOf(video))
+        first.enterEditor()
+        assertTrue(session.phrases.isEmpty())
+        first.submit("  Леса  ", session)
+        val second = SearchState()
+        second.submit(spokenQuery(true, listOf("Озёра"))!!, session)
+        second.submit("ЛЕСА", session)
+        second.submit("   ", session)
+        assertEquals(listOf("ЛЕСА", "Озёра"), session.phrases)
+        assertFalse(session.toString().contains("Озёра"))
+    }
+
+    @Test fun newLoginChannelAndGuestSearchCannotInheritAccountSession() {
+        val first = SearchSession()
+        SearchState().submit("Старый канал", first)
+        val next = SearchSession()
+        assertTrue(next.withYouTube(emptyList()).isEmpty())
+        SearchState().submit("Свой канал", next)
+        SearchState().submit("Гость или фильтр на канале", null)
+        assertEquals(listOf("Свой канал"), next.phrases)
+        assertEquals(listOf("Старый канал"), first.phrases)
+    }
+
+    @Test fun lateYouTubeRowsKeepTheFocusedSessionPhraseAndOnlyAppendDistinctSearches() {
+        val session = SearchSession()
+        session.submitted("Планеты")
+        session.submitted("Космос")
+        val state = SearchState()
+        state.intoList(localHistory = false, hasRecent = true)
+        state.nextRecent(session.phrases.lastIndex, localHistory = false)
+        val rows = session.withYouTube(listOf("Вулканы", "ПЛАНЕТЫ", "Луга"))
+        assertEquals(listOf("Космос", "Планеты", "Вулканы", "Луга"), rows)
+        assertEquals("Планеты", rows[state.recent])
+        assertEquals(2, session.phrases.size)
+        state.nextRecent(rows.lastIndex, localHistory = false)
+        assertEquals("Вулканы", rows[state.recent])
+        state.submit(rows[state.recent], session, accountSearch = true)
+        assertTrue(state.pending!!.fromAccount)
+        assertEquals(0, state.recent)
+        assertEquals("Вулканы", session.phrases.first())
+    }
+
+    @Test fun sessionIsBoundedAndNeverIncludesInvalidCards() {
+        val session = SearchSession()
+        for (i in 1..40) session.submitted("Запрос $i")
+        session.submitted("Строка\nвторая")
+        session.submitted("a".repeat(513))
+        assertEquals(30, session.phrases.size)
+        assertEquals("Запрос 40", session.phrases.first())
+        assertEquals("Запрос 11", session.phrases.last())
+    }
+
     @Test fun guestModeKeepsRecentAndPausedHistoryControlsReachable() {
         val state = SearchState()
         state.intoList(localHistory = true, hasRecent = true)
