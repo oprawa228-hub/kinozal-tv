@@ -13,10 +13,12 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
     val popup = h.popup ?: return
     val f = popup.film
     val lib = h.lib
+    val signedIn = lib.signedIn
+    val showReason = !signedIn && popup.why
     val channel = f.channel()
     val home = h.page == Page.HOME
     val history = h.page == Page.LIBRARY && h.shelf == 0
-    var undo by remember { mutableStateOf<Pair<String,Film>?>(null) }
+    var undo by remember(f.key,signedIn) { mutableStateOf<Pair<String,Film>?>(null) }
     fun finish() { h.popup = null }
     fun toggle(list:String) { lib.toggle(list,f); finish() }
     fun hide(list:String, entry:Film) {
@@ -25,14 +27,23 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
         undo = list to entry
     }
     val commands = linkedMapOf<String,()->Unit>()
-    if(undo != null) {
+    if (signedIn) {
+        when (f.kind) {
+            Kind.VIDEO -> commands["Смотреть"] = { finish(); play(f) }
+            Kind.CHANNEL -> commands["Открыть канал"] = { finish(); h.openCollection(f) }
+            Kind.PLAYLIST -> commands["Открыть плейлист"] = { finish(); h.openCollection(f) }
+        }
+        if (f.kind != Kind.CHANNEL && channel != null && h.page != Page.COLLECTION) {
+            commands["Открыть канал"] = { finish(); h.openCollection(channel) }
+        }
+    } else if(undo != null) {
         commands["Вернуть"] = {
             val (key,item) = undo!!
             lib.toggle(key,item)
             finish()
         }
         commands["Готово"] = { if(h.featuredFilm.key==f.key) h.home(); finish() }
-    } else if(popup.why) commands["Понятно"] = { h.popup = popup.copy(why=false) }
+    } else if(showReason) commands["Понятно"] = { h.popup = popup.copy(why=false) }
     else if(!popup.extra) {
         if(history) {
             commands["Убрать из истории"] = { toggle("history") }
@@ -53,17 +64,22 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
             if(channel!=null) commands["Не советовать канал"] = { hide("excluded",channel) }
         }
     }
-    val index = if(popup.why) 0 else popup.index.coerceAtMost(commands.size-1)
+    val index = if(showReason) 0 else popup.index.coerceIn(0,commands.size-1)
     UpperKeys { key ->
+        if (lib.signedIn != signedIn) {
+            finish()
+            return@UpperKeys
+        }
         when(key) {
             Remote.BACK,Remote.LEFT -> when {
+                signedIn -> finish()
                 undo!=null -> commands["Готово"]?.invoke()
-                popup.why -> h.popup = popup.copy(why=false)
+                showReason -> h.popup = popup.copy(why=false)
                 popup.extra -> h.popup = Popup(f,index=if(history) 2 else 3)
                 else -> finish()
             }
             Remote.OK -> commands.values.elementAt(index).invoke()
-            Remote.UP,Remote.DOWN -> if(!popup.why) h.popup = popup.copy(index = nextIndex(index,key,commands.size,1))
+            Remote.UP,Remote.DOWN -> if(!showReason) h.popup = popup.copy(index = nextIndex(index,key,commands.size,1))
             else -> Unit
         }
     }
@@ -74,7 +90,7 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
                 Column(Modifier.padding(start=12.dp)) { Label(f.title,15,White,true,2);Label(f.author,13,Muted) }
             }
             Spacer(Modifier.height(9.dp))
-            if(popup.why) Label(h.reason(f),16,lines=4)
+            if(showReason) Label(h.reason(f),16,lines=4)
             if(undo!=null) Label("Скрыто из рекомендаций",15,Muted)
             commands.keys.forEachIndexed { i,title -> Option(title,i==index) }
         }

@@ -15,10 +15,10 @@ class PreviewThreeTest {
         assertEquals("SponsorBlock · 2 метки · Авто", sponsorLabel(SkipMode.AUTO,false,result))
     }
 
-    @Test fun importIsReachableWithAndWithoutChannels() {
-        assertEquals(listOf(IMPORT_ROW,"+"),subscriptionRows(emptyList(),0))
+    @Test fun loginIsReachableWithAndWithoutChannels() {
+        assertEquals(listOf(LOGIN_ROW,"+"),subscriptionRows(emptyList(),0))
         val one = nasa.channel()!!
-        assertEquals(listOf(IMPORT_ROW,"",one.id,"+"),subscriptionRows(listOf(one),FEED_BATCH))
+        assertEquals(listOf(LOGIN_ROW,"",one.id,"+"),subscriptionRows(listOf(one),FEED_BATCH))
         val many = (0..FEED_BATCH).map { one.copy(id="owner-$it") }
         val rows = subscriptionRows(many,FEED_BATCH)
         assertEquals(MORE_ROW,rows[2])

@@ -65,11 +65,13 @@ class MainActivity : ComponentActivity() {
                 handleRemote(event) || next.dispatchKeyEvent(event)
         }
         val account = getSharedPreferences("selected", MODE_PRIVATE)
+        val tv = TvAccount(this)
         setContent {
             MaterialTheme {
                 var profile by remember { mutableIntStateOf(account.getInt("profile",0)) }
-                key(profile) {
-                    val library = remember { Library(this,profile) }
+                var connected by remember { mutableStateOf(tv.connected) }
+                key(profile, connected) {
+                    val library = remember { Library(this,profile,connected) }
                     val density = LocalDensity.current
                     val textScale = if (library.flag("bigText",false)) 1.15f else 1f
                     CompositionLocalProvider(LocalLibrary provides library,
@@ -88,7 +90,7 @@ class MainActivity : ComponentActivity() {
                             if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                         }
-                        if (film == null) Home(home, library, ::switchProfile) { current = it }
+                        if (film == null) Home(home, library, ::switchProfile, tv, { connected = it }) { current = it }
                         else key(film.key) {
                             Playing(film, home, library, guide, { guide = it }, { guide = false; current = it }, ::close)
                         }

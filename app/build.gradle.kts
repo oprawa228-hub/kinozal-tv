@@ -43,7 +43,27 @@ androidComponents.onVariants { variant ->
     variant.instrumentation.transformClassesWith(LegacyUrlCodec::class.java, InstrumentationScope.ALL) {}
 }
 
+// Rebuild the isolated TV authorization module from the exact npm lockfile.
+val authFolder = rootProject.file("auth")
+val authAsset = layout.buildDirectory.dir("generated/login")
+val authPackages = tasks.register<Exec>("installAuthDependencies") {
+    workingDir(authFolder)
+    inputs.files(authFolder.resolve("package.json"), authFolder.resolve("package-lock.json"))
+    outputs.file(authFolder.resolve("node_modules/youtubei.js/dist/src/core/OAuth2.js"))
+    commandLine(if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm",
+        "ci","--ignore-scripts","--no-audit","--no-fund")
+}
+val authBundle = tasks.register<Exec>("bundleTvLogin") {
+    dependsOn(authPackages)
+    workingDir(authFolder)
+    inputs.files(authFolder.resolve("bundle.mjs"),authFolder.resolve("tv.js"),authFolder.resolve("package-lock.json"))
+    outputs.file(authAsset.map { it.file("tv-login.js") })
+    commandLine("node","bundle.mjs",authAsset.get().file("tv-login.js").asFile.absolutePath)
+}
+tasks.named("preBuild").configure { dependsOn(authBundle) }
+
 android {
+    sourceSets.named("main") { assets.srcDir(authAsset) }
     namespace = "ru.oprawa.kinozal"
     compileSdk = 36
 
@@ -51,9 +71,9 @@ android {
         applicationId = "ru.oprawa.kinozal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
+        versionCode = 11
         buildConfigField("boolean", "LOCAL_SAMPLES", "false")
-        versionName = "0.4.0-preview.3"
+        versionName = "0.4.0-preview.4"
     }
     val localKey = rootProject.file(".local/kinozal-debug.keystore")
     if (localKey.exists()) signingConfigs.getByName("debug") { storeFile = localKey }
@@ -90,6 +110,7 @@ dependencies {
     implementation("androidx.tv:tv-material:1.1.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("io.github.dokar3:quickjs-kt:1.0.2")
     implementation(libs.player.core)
     implementation(libs.hls)
     implementation(libs.player.ui)

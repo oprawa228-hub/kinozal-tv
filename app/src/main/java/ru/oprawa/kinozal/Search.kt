@@ -29,19 +29,19 @@ fun Search(
     state: SearchState, library: Library, pinMode: Boolean,
     open: (Film) -> Unit, back: () -> Unit, hold: (Film) -> Unit = open,
     channelPosts: List<Film>? = null, channelName: String? = null
-) = key(state, library, pinMode) {
+) = key(state, library, pinMode, library.signedIn) {
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val prefs = library.prefs
-    var saving by remember { mutableStateOf(prefs.getBoolean(SAVE_KEY, true)) }
-    var history by remember { mutableStateOf(readQueries(prefs.getString(HISTORY_KEY, null) ?: "[]")) }
+    val prefs = if (library.signedIn) null else library.prefs
+    var saving by remember { mutableStateOf(prefs?.getBoolean(SAVE_KEY, true) == true) }
+    var history by remember { mutableStateOf(prefs?.getString(HISTORY_KEY, null)?.let(::readQueries).orEmpty()) }
     var editing by remember { mutableStateOf(false) }
     var voicePending by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
 
     fun store(items: List<String>) {
-        if (history == items) return
+        if (prefs == null || library.signedIn || history == items) return
         history = items
         prefs.edit().putString(HISTORY_KEY, JSONArray(items).toString()).apply()
         state.recent = 0
@@ -94,7 +94,10 @@ fun Search(
         }
     }
 
-    LaunchedEffect(Unit) { ChannelDirectory.prepare(host.resources) }
+    LaunchedEffect(Unit) {
+        if (prefs == null) state.hideHistory()
+        ChannelDirectory.prepare(host.resources)
+    }
     val request = state.pending
     LaunchedEffect(request) {
         if (request == null) return@LaunchedEffect
@@ -126,16 +129,6 @@ fun Search(
         state.focus = if (history.isEmpty()) MICROPHONE else QUERY
     }
 
-    fun intoList() {
-        state.focus = when {
-            state.text.isBlank() && recent.isNotEmpty() -> QUERY
-            state.text.isBlank() -> SAVE
-            state.failed -> RETRY
-            state.results.isNotEmpty() -> RESULT
-            else -> state.focus
-        }
-    }
-
     fun select(key: Remote) {
         val long = key == Remote.HOLD
         if (long && (state.focus !in listOf(QUERY, RESULT) || state.focus == RESULT && pinMode)) return
@@ -149,7 +142,7 @@ fun Search(
             ERASE -> state.change("", confirmed = false)
             QUERY -> if (long) remove() else recent.getOrNull(state.recent)?.let(::submit)
             REMOVE -> remove()
-            SAVE -> {
+            SAVE -> if (prefs != null && !library.signedIn) {
                 saving = !saving
                 library.set(SAVE_KEY, saving)
                 state.recent = 0
@@ -177,7 +170,7 @@ fun Search(
             key == Remote.OK || key == Remote.HOLD -> select(key)
             state.focus == RESULT -> state.moveCard(key)
             key == Remote.DOWN -> when (state.focus) {
-                MICROPHONE, FIELD, ERASE -> intoList()
+                MICROPHONE, FIELD, ERASE -> state.intoList(prefs != null, recent.isNotEmpty())
                 CATEGORY -> state.focus = RESULT
                 QUERY, REMOVE -> if (state.recent < recent.lastIndex) state.recent++ else {
                     state.focus = if (state.focus == REMOVE) CLEAR else SAVE

@@ -1,4 +1,5 @@
 .gradle/
+/auth/node_modules/
 .local/
 .kotlin/
 local.properties

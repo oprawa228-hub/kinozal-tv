@@ -83,14 +83,15 @@ internal fun decodeFilms(raw: String, allowedMedia: List<Film> = controls): List
 fun resumePoint(pos: Long, length: Long, ended: Boolean): Long =
     if (ended || pos <= 0 || pos >= length - 1000) 0L else pos
 
-class Library(context: Context, val profile: Int = 0) {
-    internal val hasLegacyProfiles = profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty()
+class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = false) {
+    internal val hasLegacyProfiles = !signedIn && (profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty())
     internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
     val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)
     var revision by mutableIntStateOf(0)
         private set
     fun refreshSettings() { revision++ }
     fun flag(key: String, default: Boolean = true): Boolean {
+        if (signedIn && (key == "record" || key == SAVE_KEY)) return false
         revision
         return prefs.getBoolean(key, default)
     }
@@ -107,29 +108,14 @@ class Library(context: Context, val profile: Int = 0) {
     val resume get() = flag("resume")
     private val cache = mutableStateMapOf<String,List<Film>>()
     // Apply the same media policy to every profile, without rewriting stored data on read.
-    fun list(key: String) = cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
+    fun list(key: String): List<Film> = if (signedIn) emptyList() else cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
         .also { cache[key] = it }
     fun replace(key: String, films: List<Film>) {
+        if (signedIn) return
         val unique = (if (BuildConfig.DEBUG) films else films.filter { it.youtube }).distinctBy { it.key }
         prefs.edit().putString(key,encodeFilms(unique)).apply()
         cache[key] = unique
         revision++
-    }
-    internal suspend fun addSubscriptions(channels: List<Film>): Int {
-        val existing = list("subscriptions")
-        val merged = (existing + channels).distinctBy { it.id }
-        val count = merged.size - existing.size
-        if(count <= 0) return 0
-        val success = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val old = prefs.getString("subscriptions",null)
-            val ok = runCatching { prefs.edit().putString("subscriptions",encodeFilms(merged)).commit() }.getOrDefault(false)
-            if(!ok) prefs.edit().putString("subscriptions",old).apply()
-            ok
-        }
-        check(success)
-        cache["subscriptions"] = merged
-        revision++
-        return count
     }
     fun has(key: String, film: Film) = list(key).any { it.key == film.key }
     fun isPinned(id: String) = list("pins").any { it.id == id }
@@ -153,11 +139,12 @@ class Library(context: Context, val profile: Int = 0) {
         replace("history",emptyList())
     }
     fun restart(film: Film) {
+        if(signedIn) return
         prefs.edit().remove("pos/" + film.key).remove("len/" + film.key).apply()
         revision++
     }
     fun start(film: Film): Long = if (film.live || !resume || !flag("record")) 0 else prefs.getLong("pos/" + film.key,0)
-    fun duration(film: Film) = prefs.getLong("len/" + film.key,film.length)
+    fun duration(film: Film) = if(signedIn) film.length else prefs.getLong("len/" + film.key,film.length)
     fun save(film: Film, pos: Long, length: Long, ended: Boolean = false) {
         if (film.live || length <= 0 || pos < 0 || !resume || !flag("record")) return
         prefs.edit().putLong("pos/" + film.key,resumePoint(pos,length,ended))

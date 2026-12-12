@@ -30,6 +30,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         switchShort: (Int) -> Boolean = { false }, recover: (() -> Unit)? = null, guide: () -> Unit) {
     val context = LocalContext.current
     val session = remember(film, library, tube) { NativeSession(context, film, library, tube) }
+    if (library.signedIn) SideEffect { session.protectAccountPlayback() }
     if (tube != null && !film.live) BindTubeFrames(session, tube.frames)
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
     var visible by remember { mutableStateOf(true) }
@@ -53,7 +54,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             host.shortSpeed = { hold ->
                 fast = hold
                 session.player.setPlaybackSpeed(if (hold) 2f else session.speed)
-                report("Media3 shortSpeed=" + session.player.playbackParameters.speed)
+                session.reportGuest("Media3 shortSpeed=" + session.player.playbackParameters.speed)
             }
             onDispose {
                 if (fast && !session.disposed) session.player.setPlaybackSpeed(session.speed)
@@ -84,19 +85,19 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             if (text.isNotBlank()) {
                 session.description = listOf(film.info, text).filter { it.isNotBlank() }.joinToString("\n\n")
                 session.chapters = parseChapters(text,film.length)
-                report("Media3 chapters=${session.chapters.size}")
+                session.reportGuest("Media3 chapters=${session.chapters.size}")
             }
         }
         if (session.wantPreviews) LaunchedEffect(session) {
             session.board = peerBoard(peer)
-            report("Media3 previews=${session.board != null}")
+            session.reportGuest("Media3 previews=${session.board != null}")
         }
     }
     LaunchedEffect(session, session.firstInput) {
         val input = session.firstInput
         if (input != 0L) {
             withFrameNanos {
-                report("Media3 firstKeyToFrameCallbackMs=${clockMs() - input}")
+                session.reportGuest("Media3 firstKeyToFrameCallbackMs=${clockMs() - input}")
             }
         }
     }
@@ -154,6 +155,21 @@ internal enum class NativePanel { HIDDEN, BAR, SEEK, CHOICES, INFO, CHAPTERS, DI
 
 internal class NativeSession(context: Context, val film: Film, private val library: Library,
     tube: TubePlayback? = null) : Player.Listener {
+    // A late pause or release after sign-out must never write an account video to the guest library.
+    private var accountPlayback = library.signedIn
+    private val guest get() = !accountPlayback && !library.signedIn
+
+    fun protectAccountPlayback() {
+        if (accountPlayback) return
+        accountPlayback = true
+        if (SAVE in actions) actions = actions - SAVE
+        if (command == SAVE) command = PLAY
+    }
+
+    fun reportGuest(message: String) {
+        if (guest) report(message)
+    }
+
     var disposed = false
         private set
     val player = ExoPlayer.Builder(context.applicationContext)
@@ -206,7 +222,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     var liveDelay by mutableLongStateOf(0L)
     var live by mutableStateOf(film.live)
     var playing by mutableStateOf(true)
-    val saved get() = library.has("saved", film)
+    val saved get() = guest && library.has("saved", film)
     var dim by mutableStateOf(false)
     var ended by mutableStateOf(false)
     var height by mutableIntStateOf(0)
@@ -229,23 +245,23 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
             if (firstAudio) return
             firstAudio = true
-            report("Media3 audioAdvancingMs=${clockMs() - started} mime=${player.audioFormat?.sampleMimeType}")
+            reportGuest("Media3 audioAdvancingMs=${clockMs() - started} mime=${player.audioFormat?.sampleMimeType}")
         }
     }
 
     fun open() {
         player.addListener(this)
         player.addAnalyticsListener(audio)
-        val start = if (film.live || film.id == "segment-test") C.TIME_UNSET else library.start(film)
+        val start = if (!guest || film.live || film.id == "segment-test") C.TIME_UNSET else library.start(film)
         val cap = library.qualityCap
         if(cap > 0) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setMaxVideoSize(Int.MAX_VALUE, cap).build()
-            report("Media3 preferredHeight=$cap")
+            reportGuest("Media3 preferredHeight=$cap")
         }
         if (paired == null) player.setMediaItem(source, start)
         else player.setMediaSource(paired, start)
-        report("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
+        reportGuest("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
         player.prepare()
         player.play()
     }
@@ -253,20 +269,20 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     override fun onRenderedFirstFrame() {
         if (firstFrame || player.currentMediaItem?.mediaId != film.id) return
         firstFrame = true
-        library.watched(film)
-        report("Media3 firstFrameMs=${clockMs() - started} position=${player.currentPosition} duration=${player.duration} live=${player.isCurrentMediaItemLive}")
+        if (guest) library.watched(film)
+        reportGuest("Media3 firstFrameMs=${clockMs() - started} position=${player.currentPosition} duration=${player.duration} live=${player.isCurrentMediaItemLive}")
     }
 
     override fun onVideoSizeChanged(videoSize: VideoSize) {
         height = videoSize.height
-        if (height > 0) report("Media3 output=${videoSize.width}x$height position=${player.currentPosition}")
+        if (height > 0) reportGuest("Media3 output=${videoSize.width}x$height position=${player.currentPosition}")
     }
 
     override fun onTracksChanged(tracks: Tracks) {
         this.tracks = tracks
         languages = listOf(AUDIO,CAPTIONS).associateWith { nativeOptions(it,tracks,null,speed) }
         updateActions()
-        report("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} " +
+        reportGuest("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} " +
             "audioOptions=${choices(AUDIO).size} text=${choices(CAPTIONS).size} " +
             "sound=${activeLanguage(AUDIO)?.compact} subtitles=${activeLanguage(CAPTIONS)?.compact}")
     }
@@ -280,7 +296,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private fun updateActions() {
         live = film.live || player.isCurrentMediaItemLive
         actions = buildList {
-            if (film.short) add(SAVE)
+            if (film.short && guest) add(SAVE)
             add(if (live) DIM else DETAILS)
             if (!live && canDiscuss(film)) add(COMMENTS)
             if (live && player.isCurrentMediaItemSeekable) add(EDGE)
@@ -307,22 +323,22 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         if (playbackState == Player.STATE_BUFFERING) bufferingSince = clockMs()
         if (!ready && playbackState == Player.STATE_READY) {
             ready = true
-            report("Media3 readyMs=${clockMs() - started} seekable=${player.isCurrentMediaItemSeekable}")
+            reportGuest("Media3 readyMs=${clockMs() - started} seekable=${player.isCurrentMediaItemSeekable}")
         }
         if (ended) {
             save()
-            report("Media3 ended position=${player.currentPosition}")
+            reportGuest("Media3 ended position=${player.currentPosition}")
         }
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         playing = playWhenReady && !ended
         if (!playWhenReady) save()
-        report("Media3 playWhenReady=$playWhenReady position=${player.currentPosition}")
+        reportGuest("Media3 playWhenReady=$playWhenReady position=${player.currentPosition}")
     }
 
     override fun onPlayerError(error: PlaybackException) {
-        report("Media3 error=${error.errorCodeName} elapsedMs=${clockMs() - started}")
+        reportGuest("Media3 error=${error.errorCodeName} elapsedMs=${clockMs() - started}")
         skip.dismiss()
         val previous = previousTracks
         previousTracks = null
@@ -335,7 +351,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         }
         if (!firstFrame && transport?.recovery != null && !disposed && !requestAlternate) {
             requestAlternate = true
-            report("Media3 initial failure, retry with ${transport.recovery}")
+            reportGuest("Media3 initial failure, retry with ${transport.recovery}")
             return
         }
         this.error = when (error.errorCode) {
@@ -351,7 +367,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     private fun save() {
-        if (firstFrame && !live && film.id != "segment-test") {
+        if (guest && firstFrame && !live && film.id != "segment-test") {
             library.save(film, player.currentPosition, player.duration, ended)
         }
         lastSave = clockMs()
@@ -365,7 +381,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     fun release() {
         disposed = true
         save()
-        report("Media3 release position=${player.currentPosition} frame=$firstFrame")
+        reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame")
         player.removeListener(this)
         player.removeAnalyticsListener(audio)
         player.release()
@@ -384,18 +400,18 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         buffering = player.playbackState == Player.STATE_BUFFERING && now - bufferingSince > 500
         if (live) liveDelay = player.currentLiveOffset.coerceAtLeast(0)
         if (message != null && now > messageUntil) message = null
-        if (player.isPlaying && now - lastSave >= 3000) save()
+        if (guest && player.isPlaying && now - lastSave >= 3000) save()
         val timeout = library.timeout
         if (timeout > 0 && panel == NativePanel.BAR && playing && now - lastInput >= timeout * 1000L) {
             panel = NativePanel.HIDDEN
         }
         if (live || error != null || !firstFrame) return
         if (skip.update(position, isReady || ended, now)) {
-            report("SponsorBlock seekConfirmed position=$position")
+            reportGuest("SponsorBlock seekConfirmed position=$position")
         }
         undoTarget?.let { target ->
             if (isReady && position in target..(target + 1500)) {
-                report("SponsorBlock undoConfirmed position=$position")
+                reportGuest("SponsorBlock undoConfirmed position=$position")
                 undoTarget = null
             }
         }
@@ -407,7 +423,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     private fun skipTo(from: Long, target: Long) {
-        report("SponsorBlock skip id=${film.id} from=$from to=$target skippedMs=${target - from}")
+        reportGuest("SponsorBlock skip id=${film.id} from=$from to=$target skippedMs=${target - from}")
         player.seekTo(target)
     }
 
@@ -415,7 +431,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         val now = clockMs()
         if (canUndo) {
             skip.undo(now)?.let { target ->
-                report("SponsorBlock undo from=${player.currentPosition} to=$target")
+                reportGuest("SponsorBlock undo from=${player.currentPosition} to=$target")
                 undoTarget = target
                 player.seekTo(target)
             }
@@ -453,7 +469,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 notifyUser("Переход на ${option.label}")
             }
         }
-        report("Media3 choice=$command value=${option.description} position=${player.currentPosition} play=$playing")
+        reportGuest("Media3 choice=$command value=${option.description} position=${player.currentPosition} play=$playing")
         panel = NativePanel.BAR
     }
 
@@ -482,7 +498,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         skip.dismiss()
         notice = null
         undoTarget = null
-        report("Media3 manualSeek from=${player.currentPosition} to=$time")
+        reportGuest("Media3 manualSeek from=${player.currentPosition} to=$time")
         player.seekTo(time.coerceIn(0, duration))
         panel = NativePanel.HIDDEN
     }
@@ -494,9 +510,9 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 player.seekToDefaultPosition()
                 player.play()
                 panel = NativePanel.HIDDEN
-                report("Media3 returnLive position=${player.currentPosition}")
+                reportGuest("Media3 returnLive position=${player.currentPosition}")
             }
-            SAVE -> library.toggle("saved", film)
+            SAVE -> if (guest) library.toggle("saved", film)
             DIM -> dim = !dim
             COMMENTS -> panel = NativePanel.DISCUSSION
             DETAILS -> {
@@ -521,7 +537,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         lastInput = clockMs()
         if (firstInput == 0L) {
             firstInput = lastInput
-            report("Media3 firstKey=$key elapsedMs=${lastInput - started}")
+            reportGuest("Media3 firstKey=$key elapsedMs=${lastInput - started}")
         }
         if (error != null) {
             if (key == Remote.BACK) close()

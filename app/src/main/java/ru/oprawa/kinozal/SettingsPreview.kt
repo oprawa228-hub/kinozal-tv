@@ -32,7 +32,7 @@ private const val exampleLength = 30_000L
 // with the synthetic sponsor intervals, or show the old profile's history while switching.
 internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, channel: String?): Film? {
     return when (item) {
-        IMPORT, PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
+        ACCOUNT, PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
         SKIP, MARKS, REPEAT, AHEAD -> null
         RESUME, RECORD -> selected
         CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
@@ -44,20 +44,24 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
 
 @Composable
 internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
-    val profile = profiles[library.profile]
-    val videos = remember(library, library.revision) {
+    val profile = if (library.signedIn) "" else profiles[library.profile]
+    // Guest covers, subscriptions and watched positions do not describe an online account.
+    val guestPreview = !library.signedIn && item != ACCOUNT
+    val videos = if (!guestPreview) emptyList() else remember(library, library.revision) {
         val hidden = library.list("hidden").map { it.key }.toSet()
         val excluded = library.list("excluded").map { it.id }.toSet()
         (library.list("feed.v3") + featured).distinctBy { it.key }.filter {
             it.youtube && it.kind == Kind.VIDEO && it.key !in hidden && it.channelId !in excluded
         }
     }
-    val selected = when (item) {
+    val selected = if (!guestPreview) null else when (item) {
         RESUME -> library.unfinished()
         RECORD -> if (library.flag("record")) library.list("history").firstOrNull { it.youtube } else null
         else -> null
     }
-    val channel = library.list("pins").firstOrNull() ?: library.list("subscriptions").firstOrNull()
+    val channel = if (!guestPreview) null else {
+        library.list("pins").firstOrNull() ?: library.list("subscriptions").firstOrNull()
+    }
     val sample = previewCover(item, videos, selected, channel?.id)
     val mode = if (item == SKIP && cursor != null) SkipMode.entries[cursor] else library.mode
     val timeout = if (item == TIMEOUT && cursor != null) timeouts[cursor] else library.timeout
@@ -74,6 +78,15 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
             if (sample != null) Poster(sample, Modifier.fillMaxSize(), large = true, backdrop = previewGradient)
             Box(Modifier.fillMaxSize().background(previewShade))
             when (item) {
+                ACCOUNT -> {
+                    Image(painterResource(R.drawable.mark), null,
+                        Modifier.align(Alignment.TopStart).padding(24.dp).size(48.dp))
+                    Column(Modifier.align(Alignment.BottomStart).padding(24.dp)) {
+                        Label(if (library.signedIn) "YouTube подключён" else "Вход с телефона", 27, bold = true)
+                        Spacer(Modifier.height(6.dp))
+                        Label("Персональные ленты YouTube и подписки", 16, lines = 2)
+                    }
+                }
                 CLOCK, RESUME, RECORD -> {
                     if (item == CLOCK && library.flag("clock")) {
                         Box(Modifier.align(Alignment.TopEnd).padding(18.dp)) { WatchClock() }
@@ -146,14 +159,13 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
                             Label("Каналы  ·  " + library.list("excluded").size,17)
                         }
                         UPDATE -> { Label("Обновление с GitHub", 21,bold=true); Label("Установлена " + BuildConfig.VERSION_NAME, 17) }
-                        IMPORT -> { Label("Подписки YouTube",23,bold=true); Label("Каналов · $value",17,Muted) }
                         PROFILE -> Label(value, 27, bold = true)
                         ABOUT -> {
                             Image(painterResource(R.drawable.mark), null, Modifier.size(50.dp))
                             Label("Кинозал", 29, bold = true)
                             Label("Oprawa   ·   ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 17)
                         }
-                        else -> {
+                        CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH -> {
                             val count = if (item == CLEAR_VIEWS) library.list("history").size
                             else readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").size
                             Label(profile, 23, bold = true)
@@ -167,6 +179,9 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
         Label(listOf(item.title, value).filter(String::isNotEmpty).joinToString("  ·  "), 18, bold = true)
         Spacer(Modifier.height(7.dp))
         val note = when (item) {
+            ACCOUNT -> if (library.signedIn)
+                "Кинозал получает ленты и подписки из YouTube без ручного импорта. При отключении аккаунта ключ сеанса удаляется с телевизора."
+            else "Подтвердите вход на телефоне, чтобы получать ленты и подписки YouTube без ручного импорта. Не вводите пароль в Кинозале."
             CLOCK -> "Дата и время в правом верхнем углу главной."
             MOTION -> "Плавное раскрытие бокового меню."
             SECTIONS -> "Порядок разделов и их видимость в боковом меню."
@@ -190,14 +205,13 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
             REPEAT -> "Когда ролик закончится, можно перейти к следующему или посмотреть этот ещё раз."
             AHEAD -> "После остановки на Shorts загружается обложка следующего ролика. Второе видео и звук не запускаются."
             UPDATE -> "Проверьте обновления на GitHub или выберите файл APK. Кинозал сверит версию, пакет и подпись. Установку нужно подтвердить в Android."
-            IMPORT -> "Добавьте каналы из Google Takeout с телефона или из файла на телевизоре. Существующие подписки сохранятся."
             PROFILE -> "История, закрепления, сохранённые и отложенные видео хранятся на телевизоре отдельно для каждого профиля."
             INDEX -> "Для поиска дополнительных каналов приложение передаст подтверждённые запросы внешним сервисам Wikidata и Википедии."
             RECORD -> "История сохраняет просмотренные видео и позиции. Отключение оставляет прежние записи."
             CLEAR_VIEWS -> "Из профиля «$profile» будут удалены просмотренные видео из истории и их позиции. Запросы сохранятся."
             SAVE_SEARCH -> "Запоминаются только подтверждённые фразы. Отключение скрывает прежние запросы и останавливает запись."
             CLEAR_SEARCH -> "Из профиля «$profile» будут удалены все поисковые запросы. Просмотры сохранятся."
-            ABOUT -> "В версии 0.4 поиск по YouTube работает без ключа API. В нативном плеере можно выбрать качество видео и пропускать интеграции с помощью SponsorBlock."
+            ABOUT -> "Кинозал — независимое приложение для Android TV. В плеере можно выбирать качество видео и пропускать интеграции с помощью SponsorBlock."
         }
         Label(note, 15, Muted, lines = 5)
     }

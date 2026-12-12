@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import ru.oprawa.kinozal.Setting.*
 
 internal enum class Setting(val title: String) {
+    ACCOUNT("Аккаунт YouTube"),
     CLOCK("Часы"), MOTION("Переходы"), SECTIONS("Разделы меню"), PINS("Закреплённые каналы"),
     HIDDEN("Скрытые видео и каналы"), LARGE("Крупный текст"),
     RESUME("Продолжать просмотр"), TIMEOUT("Скрывать панель"), QUALITY("Качество видео"), DIRECT("Прямой поток"),
@@ -26,19 +27,28 @@ internal enum class Setting(val title: String) {
     CHAT("Показывать чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары"),
     REPEAT("После окончания"), AHEAD("Загружать обложку"),
     SKIP("Рекламные интеграции"), MARKS("Метки на шкале"),
-    IMPORT("Подписки YouTube"), PROFILE("Локальные данные"), INDEX("Расширенный поиск"), RECORD("История просмотров"),
+    PROFILE("Локальные данные"), INDEX("Расширенный поиск"), RECORD("История просмотров"),
     CLEAR_VIEWS("Очистить просмотры"), SAVE_SEARCH("История поиска"), CLEAR_SEARCH("Очистить запросы"),
     ABOUT("О приложении"), UPDATE("Обновление")
 }
 
 internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
-    HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
+    ACCOUNT(Setting.ACCOUNT.title, Setting.ACCOUNT),
     SPONSOR("SponsorBlock", SKIP, MARKS),
+    HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
     PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, DIRECT),
     READING("Чтение", READ_SIZE, READ_AVATARS, RANK),
     LIVE("Трансляции", CHAT, CHAT_SIZE, CHAT_ICONS),
     SHORTS("Shorts", REPEAT, AHEAD),
-    EXTRA("Дополнительно", IMPORT, PROFILE, INDEX, RECORD, CLEAR_VIEWS, SAVE_SEARCH, CLEAR_SEARCH, ABOUT, UPDATE)
+    EXTRA("Дополнительно", PROFILE, INDEX, RECORD, CLEAR_VIEWS, SAVE_SEARCH, CLEAR_SEARCH, ABOUT, UPDATE)
+}
+
+private fun Setting.visibleIn(library: Library): Boolean = when (this) {
+    PROFILE -> !library.signedIn && library.hasLegacyProfiles
+    PINS, HIDDEN, RESUME, RECORD, SAVE_SEARCH -> !library.signedIn
+    CLEAR_VIEWS -> !library.signedIn && library.list("history").isNotEmpty()
+    CLEAR_SEARCH -> !library.signedIn && readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").isNotEmpty()
+    else -> true
 }
 
 internal val qualityHeights = listOf(0, 360, 480, 720, 1080, 1440, 2160)
@@ -57,6 +67,7 @@ internal fun modeLabel(mode: SkipMode) = when (mode) {
 internal fun Setting.value(library: Library): String {
     fun on(value: Boolean) = if (value) "Вкл." else "Выкл."
     return when (this) {
+        ACCOUNT -> if (library.signedIn) "Подключён" else "Войти"
         CLOCK -> on(library.flag("clock"))
         MOTION -> on(library.flag("motion"))
         RESUME -> on(library.resume)
@@ -75,7 +86,6 @@ internal fun Setting.value(library: Library): String {
         AHEAD -> on(library.flag("shortAhead"))
         SKIP -> modeLabel(library.mode)
         MARKS -> on(library.marks)
-        IMPORT -> library.list("subscriptions").size.toString()
         PROFILE -> profiles[library.profile]
         INDEX -> on(library.flag("wikimediaIndex", false))
         RECORD -> on(library.flag("record"))
@@ -111,29 +121,30 @@ private fun SharedPreferences.Editor.assign(name: String, value: Any?) = when (v
 // A failed commit can already have changed the in-memory preference.
 private suspend fun persist(prefs: SharedPreferences, name: String, value: Any?): Boolean =
     withContext(Dispatchers.IO) {
-        val old = prefs.all[name]
+        val old = if (!prefs.contains(name)) null else when (value) {
+            is Boolean -> prefs.getBoolean(name, false)
+            is Int -> prefs.getInt(name, 0)
+            else -> prefs.getString(name, null)
+        }
         val success = runCatching { prefs.edit().assign(name, value).commit() }.getOrDefault(false)
         if (!success) prefs.edit().assign(name, old).apply()
         success
     }
 
 @Composable
-fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: () -> Unit, sections: () -> Unit) {
+fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: () -> Unit,
+             sections: () -> Unit, account: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var group by remember { mutableStateOf(SettingsGroup.HOME) }
-    var inside by remember { mutableStateOf(false) }
-    val cursors = remember { mutableStateMapOf<SettingsGroup, Setting>() }
-    var picker by remember { mutableStateOf(false) }
-    var cursor by remember { mutableIntStateOf(0) }
-    var detail by remember { mutableStateOf<Setting?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val rows = remember(library.revision, group, inside) {
-        group.rows.filterNot {
-            (it == PROFILE && !library.hasLegacyProfiles) ||
-            (it == CLEAR_VIEWS && library.list("history").isEmpty()) ||
-                (it == CLEAR_SEARCH && readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").isEmpty())
-        }
+    var group by remember(library) { mutableStateOf(SettingsGroup.ACCOUNT) }
+    var inside by remember(library) { mutableStateOf(false) }
+    val cursors = remember(library) { mutableStateMapOf<SettingsGroup, Setting>() }
+    var picker by remember(library) { mutableStateOf(false) }
+    var cursor by remember(library) { mutableIntStateOf(0) }
+    var detail by remember(library) { mutableStateOf<Setting?>(null) }
+    var saving by remember(library) { mutableStateOf(false) }
+    var message by remember(library) { mutableStateOf<String?>(null) }
+    val rows = remember(library, library.revision, group, inside) {
+        group.rows.filter { it.visibleIn(library) }
     }
     val item = cursors[group]?.takeIf { it in rows } ?: rows.first()
     val choices = item.options()
@@ -200,7 +211,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
             CHAT_ICONS -> save("chatAvatars", !library.chatAvatars)
             AHEAD -> save("shortAhead", !library.flag("shortAhead"))
             READ_AVATARS -> save("discussionAvatars", !library.flag("discussionAvatars"))
-            HIDDEN, IMPORT, UPDATE -> detail = item
+            HIDDEN, UPDATE -> detail = item
             DIRECT -> save("directVideo", !library.flag("directVideo",false))
             RESUME -> save("resume", !library.resume)
             MARKS -> save("marks", !library.marks)
@@ -216,10 +227,6 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
 
     when (detail) {
         HIDDEN -> { RestoreRecommendations(library) { detail = null }; return }
-        IMPORT -> { SubscriptionImport(library) { count ->
-            if(count > 0) message = "Добавлено каналов · $count"
-            detail = null
-        }; return }
         UPDATE -> { UpdateScreen { detail = null }; return }
         else -> Unit
     }
@@ -237,8 +244,9 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                     }
                 }
                 Remote.RIGHT, Remote.OK -> when {
+                    group == SettingsGroup.ACCOUNT -> account()
                     !inside -> inside = true
-                    !picker && (key == Remote.OK || item in listOf(SECTIONS,PINS,HIDDEN,IMPORT,UPDATE) ||
+                    !picker && (key == Remote.OK || item in listOf(SECTIONS,PINS,HIDDEN,UPDATE) ||
                         choices.isNotEmpty() && !(item == INDEX && library.flag("wikimediaIndex", false))) -> activate()
                     picker && key == Remote.OK -> applyChoice()
                 }
@@ -271,7 +279,9 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                         SettingsRow(entry.title, entry, item == entry, entry.value(library))
                     }
                     else -> SettingsGroup.entries.forEach { entry ->
-                        SettingsRow(entry.title, entry.rows.first(), group == entry, when {
+                        val icon = if (entry == SettingsGroup.EXTRA) UPDATE else entry.rows.first()
+                        SettingsRow(entry.title, icon, group == entry, when {
+                            entry == SettingsGroup.ACCOUNT -> ACCOUNT.value(library)
                             entry != SettingsGroup.SPONSOR -> ""
                             library.mode == SkipMode.OFF && library.marks -> "Только метки"
                             else -> modeLabel(library.mode)
@@ -291,7 +301,7 @@ private fun SettingsRow(title: String, item: Setting, active: Boolean, value: St
     val icon = when (item) {
         CLOCK, SECTIONS -> Icons.Default.Home
         MOTION, RESUME -> Icons.Default.PlayArrow
-        PROFILE, IMPORT -> Icons.Default.AccountCircle
+        PROFILE, ACCOUNT -> Icons.Default.AccountCircle
         PINS -> Icons.Default.Star
         RECORD -> Icons.AutoMirrored.Filled.List
         INDEX, SAVE_SEARCH -> Icons.Default.Search

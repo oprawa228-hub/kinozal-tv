@@ -42,7 +42,7 @@ private fun Feeds(h: HomeState) {
     LaunchedEffect(owners) {
         if(h.previousOwners == owners) return@LaunchedEffect
         h.previousOwners = owners
-        if (h.selectedChannel == null && h.channel !in listOf("+",IMPORT_ROW)) h.channel = ""
+        if (h.selectedChannel == null && h.channel !in listOf("+",LOGIN_ROW)) h.channel = ""
         h.nextBatch = 0
         h.loadedOwners = 0
         h.fetched.remove("subs/all")
@@ -105,9 +105,13 @@ private fun Feeds(h: HomeState) {
 }
 
 @Composable
-fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, play: (Film) -> Unit) {
+internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, changed:(Boolean)->Unit, play: (Film) -> Unit) {
     val host = checkNotNull(androidx.activity.compose.LocalActivity.current)
-    Feeds(h)
+    if(h.area == Area.ACCOUNT) {
+        AccountScreen(h.connected, tv::login, tv::logout, changed) { h.area = h.beforeAccount }
+        return
+    }
+    if(h.connected) PersonalFeeds(h,tv) else Feeds(h)
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
     val fromSettings = h.area in listOf(Area.SETTINGS,Area.EDIT_PINS,Area.EDIT_SECTIONS) || h.area==Area.FIND && h.fromSettings
     Box(Modifier.fillMaxSize().background(Base)) {
@@ -115,24 +119,16 @@ fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, play: (Film) 
             Box(if (h.area == Area.SETTINGS) Modifier else Modifier.clearAndSetSemantics {}) {
                 Settings(lib,{ h.area = Area.EDIT_PINS },changeProfile,{
                     h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
-                    h.cursor = h.menu.size + h.pins.size
+                    h.cursor = h.menu.size + h.pins.size + 1
                     if(h.page != Page.COLLECTION && h.page !in h.menu) h.home()
                     h.area = Area.MENU
-                },{ h.area = Area.EDIT_SECTIONS })
+                },{ h.area = Area.EDIT_SECTIONS },h::account)
             }
             if(h.area in listOf(Area.EDIT_PINS,Area.EDIT_SECTIONS)) {
                 Editor(h,h.area == Area.EDIT_SECTIONS) { h.area = Area.SETTINGS }
             }
         }
-        if(h.area == Area.IMPORT) {
-            SubscriptionImport(lib) { added ->
-                if(added > 0) {
-                    h.channel = ""
-                    h.message = "Добавлено каналов · $added"
-                }
-                h.area = Area.LIST
-            }
-        } else if(h.area == Area.WITHIN) {
+        if(h.area == Area.WITHIN) {
             Search(h.within, lib, false, ::open, { h.area = Area.LIST },
                 channelPosts = h.grid(), channelName = h.collection?.title)
         } else if(h.area == Area.FIND) {
@@ -162,7 +158,7 @@ fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, play: (Film) 
                     Page.SEARCH -> if(h.area == Area.SEARCH) {
                         Search(h.search,lib,false,::open,{h.showMenu()},{if(it.kind==Kind.VIDEO) h.popup=Popup(it) else open(it)})
                     } else Hero(h,true)
-                    Page.LIBRARY -> Grid(h,shelves.values.elementAt(h.shelf),2)
+                    Page.LIBRARY -> Grid(h,h.shelvesShown.values.elementAt(h.shelf),2)
                     Page.SUBS -> Grid(h,h.selectedChannel?.title ?: "Новое в подписках",2)
                     Page.COLLECTION -> Grid(h,h.collection?.title.orEmpty(),2)
                     else -> Grid(h,h.page.title,3)
@@ -188,6 +184,14 @@ fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, play: (Film) 
 private fun Hero(h:HomeState, narrow:Boolean) {
     if (!h.hasHero) {
         Column(Modifier.fillMaxSize().padding(40.dp), verticalArrangement = Arrangement.Center) {
+            if(h.connected) {
+                Label(if(h.busy) "Получаем рекомендации…" else h.accountError.ifEmpty { "YouTube не вернул рекомендации" },22,bold=true,lines=2)
+                if(!h.busy) {
+                    Spacer(Modifier.height(18.dp))
+                    Chip("Повторить", !narrow)
+                }
+                return@Column
+            }
             Label("Все рекомендации скрыты", 24, bold=true)
             Spacer(Modifier.height(15.dp))
             Label("Вернуть их можно в настройках главной.", 16, Muted)
@@ -273,8 +277,10 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
         if(items.isEmpty()) {
             val text = when {
                 h.busy -> "Получаем видео…"
+                h.connected && h.accountError.isNotEmpty() -> h.accountError
+                h.connected && !h.failure -> "В этом разделе YouTube пока нет видео"
                 h.failure || h.page == Page.SHORTS && h.feedFailed -> "Не удалось загрузить видео"
-                h.page == Page.SUBS && h.importRow -> "Перенесите подписки из Google Takeout с телефона или откройте файл на ТВ."
+                h.page == Page.SUBS && h.loginRow -> "Войдите на телефоне, чтобы открыть подписки YouTube."
                 h.page == Page.SUBS && h.channel == "+" -> "Найдите канал по названию или ссылке."
                 h.page == Page.SHORTS -> if(h.online.isEmpty()) "Загружаем Shorts…" else "В подборке пока нет Shorts"
                 else -> "Здесь пока нет видео"

@@ -82,7 +82,9 @@ internal fun SearchView(
         }
         Spacer(Modifier.height(22.dp))
         when {
-            state.text.isBlank() -> History(state, recent, saving, hasHistory, profiles[library.profile])
+            state.text.isBlank() -> if (!library.signedIn) {
+                History(state, recent, saving, hasHistory, profiles[library.profile])
+            }
             state.pending != null -> Text("Ищем…", color = soft, fontSize = 17.sp)
             state.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Не удалось загрузить результаты", Modifier.padding(end = 16.dp), color = soft, fontSize = 17.sp)

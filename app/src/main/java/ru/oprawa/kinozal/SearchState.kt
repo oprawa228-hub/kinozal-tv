@@ -84,6 +84,26 @@ class SearchState {
     private var selectOnArrival = false
     private var confirmedQuery = false
 
+    internal fun hideHistory() {
+        recent = 0
+        when (focus) {
+            SearchFocus.QUERY, SearchFocus.REMOVE, SearchFocus.SAVE, SearchFocus.CLEAR, SearchFocus.CONFIRM ->
+                focus = SearchFocus.MICROPHONE
+            else -> Unit
+        }
+    }
+
+    internal fun intoList(localHistory: Boolean, hasRecent: Boolean) {
+        focus = when {
+            text.isBlank() && !localHistory -> focus
+            text.isBlank() && hasRecent -> SearchFocus.QUERY
+            text.isBlank() -> SearchFocus.SAVE
+            failed -> SearchFocus.RETRY
+            results.isNotEmpty() -> SearchFocus.RESULT
+            else -> focus
+        }
+    }
+
     internal fun change(value: String, confirmed: Boolean, expanded: Boolean = false) {
         val query = value.trim()
         val same = text.trim() == query

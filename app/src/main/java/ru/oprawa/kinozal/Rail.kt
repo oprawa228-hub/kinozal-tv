@@ -20,6 +20,7 @@ private fun Glyph(page: Page, tint: Color) {
     val icon = when(page) {
         Page.SEARCH -> Icons.Outlined.Search
         Page.HOME -> Icons.Outlined.Home
+        Page.ACCOUNT -> Icons.Outlined.AccountCircle
         Page.SETTINGS -> Icons.Outlined.Settings
         Page.TEST -> if (BuildConfig.DEBUG) Icons.Outlined.PlayArrow else return
         else -> null
@@ -67,7 +68,7 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
                     Box(Modifier.width(41.dp),contentAlignment=Alignment.Center) {
                         if(channel != null) Avatar(channel) else Glyph(page!!,color)
                     }
-                    if(expanded) Label(channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
+                    if(expanded) Label(if(page==Page.ACCOUNT && !h.connected) "Войти в YouTube" else channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
                 }
             }
         }
@@ -78,7 +79,8 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
             if(expanded) Label("Закреплённые",13,Muted,modifier=Modifier.padding(start=65.dp,top=(cap+5).dp))
             pins.drop(first).take(3).forEachIndexed { i,film -> line(null,rows+first+i,cap+33+i*44,film) }
         }
-        line(Page.SETTINGS,entries.size+pins.size,476)
+        line(Page.ACCOUNT,entries.size+pins.size,432)
+        line(Page.SETTINGS,entries.size+pins.size+1,476)
     }
 }
 
@@ -107,24 +109,25 @@ fun ListPane(h: HomeState) {
             }
         }
         when(h.page) {
-            Page.LIBRARY -> shelves.entries.forEachIndexed { i, entry ->
-                item(entry.value,h.shelf==i,end=lib.list(entry.key).size.toString())
+            Page.LIBRARY -> h.shelvesShown.entries.forEachIndexed { i, entry ->
+                item(entry.value,h.shelf==i,end=if(h.connected) "" else lib.list(entry.key).size.toString())
             }
             Page.SUBS -> {
-                item("Импорт YouTube",h.importRow)
-                if(owners.isNotEmpty()) item("Все каналы",h.channel=="",end=owners.size.toString())
+                if(!h.connected) item("Войти в YouTube",h.loginRow)
+                if(owners.isNotEmpty() || h.connected) item("Все каналы",h.channel=="",end=if(h.connected) "" else owners.size.toString())
                 if(h.hasMore) item("Ещё видео",h.channel==MORE_ROW,end="${h.loadedOwners}/${owners.size}")
-                val count = if(h.hasMore) 4 else 5
+                val count = if(h.connected) 7 else if(h.hasMore) 4 else 5
                 val at = if(h.channel=="+") owners.size else h.listIndex
                 val first = (at-count+1).coerceIn(0,(owners.size-count).coerceAtLeast(0))
                 owners.drop(first).take(count).forEach { item(it.title,it.id==h.channel,it,if(lib.isPinned(it.id)) "✓" else "") }
-                item("+  Найти канал",h.channel=="+")
+                if(!h.connected) item("+  Найти канал",h.channel=="+")
             }
             Page.COLLECTION -> h.collection?.let {
                 if(it.kind == Kind.CHANNEL) {
                     Avatar(it,53)
                     Label(it.title,16,bold=true,lines=2)
-                    item(if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться",h.collectionAction == 0)
+                    if(h.connected) item("Видео",h.collectionAction == 0)
+                    else item(if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться",h.collectionAction == 0)
                     if(h.grid().isNotEmpty()) {
                         item("Поиск по каналу",h.collectionAction == 1)
                         item(if(h.oldest) "От старых ↓" else "От новых ↓",h.collectionAction == 2)

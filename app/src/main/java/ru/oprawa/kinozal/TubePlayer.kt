@@ -42,7 +42,7 @@ internal fun TubePlayer(
                 val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap) }
                 ensureActive()
                 if (result != null) {
-                    report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
+                    if(!library.signedIn) report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
                     resolved = result
                 } else failure = "YouTube не ответил вовремя"
             } catch (e: CancellationException) { throw e }
@@ -50,7 +50,7 @@ internal fun TubePlayer(
                 if (e is VirtualMachineError || e is ThreadDeath) throw e
                 ensureActive()
                 val reason = tubeFailure(e,Build.VERSION.SDK_INT)
-                report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
+                if(!library.signedIn) report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
                 failure = reason
             }
         }

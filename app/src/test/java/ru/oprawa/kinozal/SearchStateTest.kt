@@ -32,6 +32,49 @@ class SearchStateTest {
         assertEquals(listOf("Москва"), readQueries("""[10,null," ","Москва","москва"]"""))
     }
 
+    @Test fun accountModeCannotFocusGuestHistoryEvenIfThereWereSavedPhrases() {
+        val state = SearchState()
+        for (old in listOf(SearchFocus.QUERY, SearchFocus.REMOVE, SearchFocus.SAVE,
+                SearchFocus.CLEAR, SearchFocus.CONFIRM)) {
+            state.focus = old
+            state.recent = 4
+            state.hideHistory()
+            assertEquals(0, state.recent)
+            assertEquals(SearchFocus.MICROPHONE, state.focus)
+            state.intoList(localHistory = false, hasRecent = true)
+            assertEquals(SearchFocus.MICROPHONE, state.focus)
+        }
+        state.enterEditor()
+        state.intoList(localHistory = false, hasRecent = false)
+        assertEquals(SearchFocus.FIELD, state.focus)
+    }
+
+    @Test fun guestModeKeepsRecentAndPausedHistoryControlsReachable() {
+        val state = SearchState()
+        state.intoList(localHistory = true, hasRecent = true)
+        assertEquals(SearchFocus.QUERY, state.focus)
+        state.enterEditor()
+        state.intoList(localHistory = true, hasRecent = false)
+        assertEquals(SearchFocus.SAVE, state.focus)
+    }
+
+    @Test fun accountModeKeepsPublicSuggestionsVoiceAndRetryReachable() {
+        val state = SearchState()
+        state.change("а", confirmed = false)
+        state.complete(state.pending!!, true, listOf(channel))
+        state.intoList(localHistory = false, hasRecent = false)
+        state.hideHistory()
+        assertEquals(SearchFocus.RESULT, state.focus)
+        assertEquals(channel, state.selected)
+
+        state.change(spokenQuery(true, listOf("Озёра"))!!, confirmed = true)
+        state.complete(state.pending!!, false, null)
+        state.enterEditor()
+        state.intoList(localHistory = false, hasRecent = false)
+        assertEquals(SearchFocus.RETRY, state.focus)
+        assertEquals("Озёра", state.text)
+    }
+
     @Test fun speechIgnoresCancellationAndMissingOrEmptyResult() {
         assertNull(spokenQuery(false, listOf("Игнорировать")))
         assertNull(spokenQuery(true, null))
