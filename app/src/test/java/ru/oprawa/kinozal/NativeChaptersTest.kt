@@ -1,5 +1,6 @@
 package ru.oprawa.kinozal
 
+import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -31,6 +32,13 @@ class NativeChaptersTest {
         assertEquals(108,layout.offset(176000).y)
         assertEquals(1920,layout.offset(9999999).x)
         assertEquals(1080,layout.offset(9999999).y)
+    }
+
+    @Test fun wideAndLetterboxedSpritesAreCroppedWithinTheCurrentTile() {
+        val tv = IntSize(416,234)
+        assertEquals(IntSize(320,180), chapterCrop(IntSize(320,180),tv))
+        assertEquals(IntSize(160,90), chapterCrop(IntSize(160,120),tv))
+        assertEquals(IntSize(160,90), chapterCrop(IntSize(200,90),tv))
     }
 
     @Test fun invalidGridsAreNotDecoded() {

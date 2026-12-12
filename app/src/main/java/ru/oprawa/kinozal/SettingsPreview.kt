@@ -32,7 +32,7 @@ private const val exampleLength = 30_000L
 // with the synthetic sponsor intervals, or show the old profile's history while switching.
 internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, channel: String?): Film? {
     return when (item) {
-        PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
+        IMPORT, PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
         SKIP, MARKS, REPEAT, AHEAD -> null
         RESUME, RECORD -> selected
         CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
@@ -146,6 +146,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
                             Label("Каналы  ·  " + library.list("excluded").size,17)
                         }
                         UPDATE -> { Label("Обновление с GitHub", 21,bold=true); Label("Установлена " + BuildConfig.VERSION_NAME, 17) }
+                        IMPORT -> { Label("Подписки YouTube",23,bold=true); Label("Каналов · $value",17,Muted) }
                         PROFILE -> Label(value, 27, bold = true)
                         ABOUT -> {
                             Image(painterResource(R.drawable.mark), null, Modifier.size(50.dp))
@@ -177,8 +178,8 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
                 else -> "При повторном открытии видео продолжится с сохранённого места."
             }
             TIMEOUT -> "Через сколько секунд плеер скроет панель управления. На паузе панель остаётся."
-            SKIP, MARKS -> "Для получения меток Кинозал отправляет на sponsor.ajay.app первые 4 знака хеша ID видео. " +
-                "Разметка сообщества по лицензии CC BY-NC-SA 4.0. В прямом эфире метки не загружаются."
+            SKIP, MARKS -> "Пропускает отмеченные зрителями интеграции в роликах. Без эфиров и рекламы YouTube. " +
+                "Сервису sponsor.ajay.app передаются 4 знака хеша ID. Метки CC BY-NC-SA 4.0."
             DIRECT -> "Если ролики не запускаются, попробуйте сначала прямой поток. В нём качество выбирается при запуске, выбор звука и субтитров может быть недоступен. Эфиры продолжат работать через HLS."
             QUALITY -> "Ограничение разрешения при автоматическом выборе качества. Набор дорожек зависит от видео. Ручной выбор действует до закрытия ролика."
             HIDDEN -> "Верните скрытый ролик или канал в рекомендации. Подписки и библиотека не изменятся."
@@ -189,6 +190,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
             REPEAT -> "Когда ролик закончится, можно перейти к следующему или посмотреть этот ещё раз."
             AHEAD -> "После остановки на Shorts загружается обложка следующего ролика. Второе видео и звук не запускаются."
             UPDATE -> "Проверьте обновления на GitHub или выберите файл APK. Кинозал сверит версию, пакет и подпись. Установку нужно подтвердить в Android."
+            IMPORT -> "Добавьте каналы из Google Takeout с телефона или из файла на телевизоре. Существующие подписки сохранятся."
             PROFILE -> "История, закрепления, сохранённые и отложенные видео хранятся на телевизоре отдельно для каждого профиля."
             INDEX -> "Для поиска дополнительных каналов приложение передаст подтверждённые запросы внешним сервисам Wikidata и Википедии."
             RECORD -> "История сохраняет просмотренные видео и позиции. Отключение оставляет прежние записи."

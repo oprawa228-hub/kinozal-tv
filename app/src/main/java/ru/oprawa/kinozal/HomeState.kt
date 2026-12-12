@@ -2,7 +2,7 @@ package ru.oprawa.kinozal
 
 import androidx.compose.runtime.*
 
-enum class Area { HERO, MORE, WALL, MENU, LIST, GRID, SEARCH, SETTINGS, EDIT_PINS, EDIT_SECTIONS, FIND, WITHIN, GUIDE }
+enum class Area { HERO, MORE, WALL, MENU, LIST, GRID, SEARCH, SETTINGS, EDIT_PINS, EDIT_SECTIONS, FIND, WITHIN, GUIDE, IMPORT }
 enum class Page(val title: String) {
     SEARCH("Поиск"), HOME("Главная"), SUBS("Подписки"), LIBRARY("Библиотека"), SHORTS("Shorts"),
     TEST(if (BuildConfig.DEBUG) "Проверка плеера" else ""), SETTINGS("Настройки"), COLLECTION("Канал")
@@ -39,6 +39,20 @@ fun nextIndex(index: Int, key: Remote, count: Int, columns: Int): Int {
     }.coerceIn(0,count-1)
 }
 
+internal const val IMPORT_ROW = "import"
+internal const val MORE_ROW = "more"
+internal const val FEED_BATCH = 12
+
+internal fun subscriptionRows(items: List<Film>, loaded: Int): List<String> = buildList {
+    add(IMPORT_ROW)
+    if (items.isNotEmpty()) {
+        add("")
+        if (items.size > loaded) add(MORE_ROW)
+        items.forEach { add(it.id) }
+    }
+    add("+")
+}
+
 data class Selection(val id: String, val fallback: Int)
 data class Location(val page: Page,val area: Area,val cursor: Int)
 data class Popup(val film: Film, val extra: Boolean = false, val index: Int = 0, val why: Boolean = false)
@@ -49,6 +63,11 @@ class HomeState(val lib: Library) {
     var origin by mutableStateOf(Area.HERO)
     var shelf by mutableIntStateOf(0)
     var channel by mutableStateOf("")
+    var previousOwners by mutableStateOf<List<Film>?>(null)
+    var loadedOwners by mutableIntStateOf(0)
+    var nextBatch by mutableIntStateOf(0)
+    val importRow get() = channel == IMPORT_ROW || subscriptions.isEmpty() && channel != "+"
+    val hasMore get() = loadedOwners < subscriptions.size && subscriptions.size > FEED_BATCH
     var collection by mutableStateOf<Film?>(null)
     var within by mutableStateOf(SearchState())
     var collectionAction by mutableIntStateOf(0)
@@ -96,7 +115,7 @@ class HomeState(val lib: Library) {
     val listIndex get() = if(page == Page.LIBRARY) shelf else subscriptions.indexOfFirst { it.id == channel }+1
     val group: String get() = when(page) {
         Page.LIBRARY -> shelves.keys.elementAt(shelf)
-        Page.SUBS -> "subs/" + (selectedChannel?.id ?: "all")
+        Page.SUBS -> "subs/" + (selectedChannel?.id ?: if(importRow || channel == "+") "actions" else "all")
         Page.COLLECTION -> "open/" + collection?.key
         else -> page.name
     }
@@ -183,7 +202,7 @@ class HomeState(val lib: Library) {
             Area.LIST -> {
                 val sub = page == Page.SUBS
                 val libPage = page == Page.LIBRARY
-                val add = sub && (channel == "+" || subscriptions.isEmpty())
+                val add = sub && channel == "+"
                 when(key) {
                     Remote.LEFT,Remote.BACK -> if(page == Page.COLLECTION) leaveCollection() else showMenu()
                     Remote.UP,Remote.DOWN -> {
@@ -191,12 +210,9 @@ class HomeState(val lib: Library) {
                         if(inChannel && items.isNotEmpty()) collectionAction = (collectionAction+delta).coerceIn(0,2)
                         if(libPage) shelf = (shelf+delta).coerceIn(0,2)
                         if(sub) {
-                            val row = (if(channel == "+") subscriptions.size+1 else listIndex) + delta
-                            channel = when {
-                                row<=0 -> ""
-                                row>subscriptions.size -> "+"
-                                else -> subscriptions[row-1].id
-                            }
+                            val rows = subscriptionRows(subscriptions, maxOf(loadedOwners, FEED_BATCH))
+                            val row = rows.indexOf(if(importRow) IMPORT_ROW else channel).coerceAtLeast(0)
+                            channel = rows[(row + delta).coerceIn(0,rows.lastIndex)]
                         }
                     }
                     Remote.HOLD -> selectedChannel?.takeIf { sub }?.let {
@@ -204,7 +220,9 @@ class HomeState(val lib: Library) {
                         message = if(lib.isPinned(it.id)) "Канал закреплён" else "Канал откреплён"
                     }
                     Remote.OK,Remote.RIGHT -> when {
+                        sub && importRow -> area = Area.IMPORT
                         add -> findPin(false)
+                        sub && channel == MORE_ROW -> if(!busy) { nextBatch = loadedOwners; retry++ }
                         failure && items.isEmpty() -> retry++
                         inChannel && key == Remote.OK && collectionAction == 1 && items.isNotEmpty() -> {
                             within = SearchState()

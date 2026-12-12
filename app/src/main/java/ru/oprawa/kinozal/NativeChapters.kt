@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -19,6 +20,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.roundToInt
+import kotlin.math.min
 
 internal data class NativeChapter(val start: Long, val title: String)
 
@@ -130,10 +132,20 @@ internal suspend fun chapterSheet(
     catch (_: Exception) { null }
 }
 
+/** Keep aspect ratio without drawing pixels from an adjacent tile. */
+internal fun chapterCrop(tile: IntSize, destination: IntSize): IntSize {
+    if (destination.width <= 0 || destination.height <= 0) return tile
+    val scale = min(tile.width.toFloat() / destination.width, tile.height.toFloat() / destination.height)
+    return IntSize((destination.width * scale).roundToInt().coerceIn(1, tile.width),
+        (destination.height * scale).roundToInt().coerceIn(1, tile.height))
+}
+
 @Composable
 internal fun ChapterPreview(frame: ChapterFrame, modifier: Modifier) {
     Canvas(modifier) {
-        drawImage(frame.image, srcOffset = frame.offset, srcSize = frame.size,
-            dstSize = IntSize(size.width.roundToInt(),size.height.roundToInt()))
+        val dst = IntSize(size.width.roundToInt(),size.height.roundToInt())
+        val crop = chapterCrop(frame.size, dst)
+        val start = frame.offset + IntOffset((frame.size.width - crop.width) / 2, (frame.size.height - crop.height) / 2)
+        drawImage(frame.image, srcOffset = start, srcSize = crop, dstSize = dst, filterQuality = FilterQuality.High)
     }
 }

@@ -16,13 +16,29 @@ class TubeFramesTest {
     @Test fun picksTvResolutionOnlyWhenSheetAndPageCountFit() {
         val small = frames(80,45,columns = 10,rows = 10,pages = 2)
         val large = frames(320,180)
-        assertEquals(160, tubeFrameGrid(listOf(large,small,frames()),video)?.width)
-        assertEquals(80, tubeFrameGrid(listOf(large,small),video)?.width)
+        assertEquals(320, tubeFrameGrid(listOf(large,small,frames()),video)?.width)
+        assertEquals(listOf(320,160),tubeFrameLevels(listOf(small,large,large,frames()),video).map { it.width })
+        assertEquals(160, tubeFrameGrid(listOf(small,frames()),video)?.width)
+        assertEquals(80, tubeFrameGrid(listOf(small),video)?.width)
         assertNull(tubeFrameGrid(emptyList(),video))
         assertNull(tubeFrameGrid(listOf(frames(pages = 4)),video))
         assertNull(tubeFrameGrid(listOf(frames(step = 0)),video))
         assertNull(tubeFrameGrid(listOf(frames(columns = 0)),video))
         assertNull(tubeFrameGrid(listOf(frames(count = 0)),video))
+    }
+
+    @Test fun highDetailSheetsRespectMemoryAndStillUseTheCorrectTile() {
+        val full = frames(320,180)
+        val grid = requireNotNull(tubeFrameGrid(listOf(full,frames()),video))
+        assertTrue(grid.accepts(0,1600,900))
+        assertTrue(grid.accepts(4,1600,540))
+        assertEquals(TubeCell(0,1280,720), grid.cell(249999))
+        assertEquals(TubeCell(1,0,0), grid.cell(250000))
+        val oversized = frames(320,180,columns=6,rows=5)
+        assertEquals(160, tubeFrameGrid(listOf(oversized,frames()),video)?.width)
+        assertNull(tubeFrameGrid(listOf(frames(480,270)),video))
+        assertNull(tubeFrameGrid(listOf(frames(320,180,pages=4)),video))
+        assertEquals(384, tubeFrameGrid(listOf(full,frames(384,216,columns=4,rows=4,pages=8)),video)?.width)
     }
 
     @Test fun permitsOnlyOriginalVideoOnSecureThumbnailHost() {

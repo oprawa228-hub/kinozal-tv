@@ -84,6 +84,7 @@ fun resumePoint(pos: Long, length: Long, ended: Boolean): Long =
     if (ended || pos <= 0 || pos >= length - 1000) 0L else pos
 
 class Library(context: Context, val profile: Int = 0) {
+    internal val hasLegacyProfiles = profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty()
     internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
     val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)
     var revision by mutableIntStateOf(0)
@@ -113,6 +114,22 @@ class Library(context: Context, val profile: Int = 0) {
         prefs.edit().putString(key,encodeFilms(unique)).apply()
         cache[key] = unique
         revision++
+    }
+    internal suspend fun addSubscriptions(channels: List<Film>): Int {
+        val existing = list("subscriptions")
+        val merged = (existing + channels).distinctBy { it.id }
+        val count = merged.size - existing.size
+        if(count <= 0) return 0
+        val success = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val old = prefs.getString("subscriptions",null)
+            val ok = runCatching { prefs.edit().putString("subscriptions",encodeFilms(merged)).commit() }.getOrDefault(false)
+            if(!ok) prefs.edit().putString("subscriptions",old).apply()
+            ok
+        }
+        check(success)
+        cache["subscriptions"] = merged
+        revision++
+        return count
     }
     fun has(key: String, film: Film) = list(key).any { it.key == film.key }
     fun isPinned(id: String) = list("pins").any { it.id == id }

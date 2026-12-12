@@ -42,7 +42,7 @@ private fun TransportText(value: String, size: Int = 15, color: Color = foregrou
 }
 
 @Composable
-internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>) {
+internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sponsorStatus: String) {
     val error = s.error
     if (error != null) {
         Column(Modifier.align(Alignment.Center).background(ink,RoundedCornerShape(20.dp)).padding(32.dp),
@@ -71,7 +71,7 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>) {
                     modifier = Modifier.align(Alignment.Center).background(ink, CircleShape).padding(22.dp, 12.dp))
             }
         }
-        NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers)
+        NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers, sponsorStatus)
         NativePanel.CHAPTERS -> ChapterRibbon(s)
         NativePanel.CHOICES -> SelectTrack(s)
         NativePanel.INFO -> Details(s)
@@ -86,7 +86,7 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>) {
     }
     if (s.reading && s.duration > 0) {
         Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(.59f).padding(24.dp,42.dp)) {
-            Timeline(s.position,s.duration,markers,stamp(s.duration))
+            Timeline(s.position,s.duration,markers,stamp(s.duration),s.chapters)
         }
     }
     val message = s.message ?: if (s.buffering) "Загрузка…" else null
@@ -97,13 +97,17 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>) {
 }
 
 @Composable
-private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
+private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsorStatus: String) {
     val seeking = s.panel == NativePanel.SEEK
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
         0f to if (seeking) Color.Transparent else Color(0x99000000),
         .26f to Color.Transparent, .46f to Color.Transparent, 1f to Color(0xFA000000)
     )))
     if (!seeking) {
+        if (!s.live && !s.film.short && sponsorStatus.isNotBlank()) {
+            TransportText(sponsorStatus,14,foreground,bold = true,
+                modifier = Modifier.align(Alignment.TopStart).padding(36.dp,27.dp).fillMaxWidth(.65f))
+        }
         var time by remember { mutableStateOf(LocalTime.now()) }
         LaunchedEffect(Unit) {
             while (true) {
@@ -149,7 +153,7 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
         }
         if (s.duration > 0) {
             Timeline(if (seeking) s.cursor else s.position, s.duration, markers,
-                if (s.live) "−" + stamp(s.liveDelay) else stamp(s.duration))
+                if (s.live) "−" + stamp(s.liveDelay) else stamp(s.duration),s.chapters)
         }
         if (!seeking) {
             Spacer(Modifier.height(1.dp))
@@ -163,18 +167,53 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
     }
 }
 
+internal data class TimelinePart(val start: Long, val end: Long, val marks: List<Segment>) {
+    fun active(time: Long, duration: Long) = time >= start && (time < end || end == duration)
+}
+
+internal fun timelineParts(duration: Long, chapters: List<NativeChapter>, marks: List<Segment>): List<TimelinePart> {
+    if (duration <= 0) return emptyList()
+    val points = (listOf(0L,duration) + chapters.map { it.start }.filter { it in 1L until duration })
+        .distinct().sorted()
+    return points.zipWithNext { start, end ->
+        TimelinePart(start,end,marks.mapNotNull { m ->
+            val left = maxOf(start,m.start)
+            val right = minOf(end,m.end)
+            if (left < right) Segment(left,right) else null
+        })
+    }
+}
+
 @Composable
-internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: String) {
+internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: String,
+                      chapters: List<NativeChapter> = emptyList()) {
+    val parts = remember(length,chapters,markers) { timelineParts(length,chapters,markers) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TransportText(stamp(point),14,bold = true)
+        TransportText(stamp(point),14,bold = true,modifier = Modifier.widthIn(min = if (length >= 3600000) 58.dp else 39.dp))
         Canvas(Modifier.weight(1f).height(18.dp)) {
             fun x(time: Long) = (time.toFloat() / length.coerceAtLeast(1)).coerceIn(0f,1f) * size.width
-            val h = 4.dp.toPx()
             val y = center.y
-            drawLine(Color(0x88E4E4E7), Offset(0f,y),Offset(size.width,y),h,StrokeCap.Round)
-            drawLine(progress, Offset(0f,y),Offset(x(point),y),h,StrokeCap.Round)
-            for (m in markers) drawLine(mint, Offset(x(m.start),y),Offset(x(m.end),y),h)
+            val cursor = point.coerceIn(0L,length.coerceAtLeast(0))
+            for (part in parts) {
+                // Inset the painted edges only. The cursor and markers always use absolute time.
+                val a = x(part.start)
+                val b = x(part.end)
+                val gap = minOf(2.4.dp.toPx(), (b - a) * .22f)
+                val left = if (part.start == 0L) a else a + gap
+                val right = if (part.end == length) b else b - gap
+                val current = parts.size > 1 && part.active(cursor,length)
+                val h = if (current) 7.dp.toPx() else 4.dp.toPx()
+                drawLine(if (current) Color(0xCAE4E4E7) else Color(0x88E4E4E7), Offset(left,y),Offset(right,y),h)
+                val played = minOf(right,x(cursor))
+                if (played > left) drawLine(progress,Offset(left,y),Offset(played,y),h)
+                for (m in part.marks) {
+                    val minWidth = minOf(1.5.dp.toPx(), right - left)
+                    val from = x(m.start).coerceIn(left,maxOf(left,right-minWidth))
+                    val to = minOf(right,maxOf(x(m.end),from + minWidth))
+                    drawLine(mint,Offset(from,y),Offset(to,y),h)
+                }
+            }
             drawCircle(progress,6.dp.toPx(),Offset(x(point),y))
         }
         TransportText(end,14,bold = true)
@@ -194,16 +233,15 @@ private fun Group(s: NativeSession, actions: List<NativeAction>, modifier: Modif
 private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
     val selected = s.command == action
     val color = if (selected) ink else foreground
+    val language = s.activeLanguage(action)
     val name = if (action == PLAY) {
         if (s.playing) "Пауза" else "Воспроизвести"
-    } else action.title
+    } else if (language != null) "${action.title}, ${language.description}" else action.title
     val label = when (action) {
         QUALITY -> if (s.height > 0) "${s.height}p" else "Авто"
         SAVE -> if (s.saved) "Сохранено" else "Сохранить"
         EDGE -> action.title
         SPEED -> if (s.speed != 1f) speedLabel(s.speed) else ""
-        CAPTIONS -> "CC"
-        AUDIO -> "Звук"
         DIM -> if (s.dim) "Светлее" else "Темнее"
         else -> ""
     }
@@ -213,6 +251,15 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
         .background(if (selected) foreground else Color(0xFF25272B), CircleShape),
         contentAlignment = Alignment.Center) {
         when {
+            action == CAPTIONS || action == AUDIO -> {
+                Column(Modifier.width(106.dp).padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    TransportText(action.title,13,color,true)
+                    val enabled = action == CAPTIONS && language?.override != null
+                    TransportText(language?.compact ?: "Авто",12,
+                        if (selected) ink else if (enabled) mint else muted, enabled)
+                }
+            }
             label.isNotEmpty() -> TransportText(label, 14, color, true, Modifier.padding(horizontal = 13.dp))
             action == DETAILS -> {
                 Canvas(Modifier.size(19.dp)) {
@@ -257,19 +304,33 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
 
 @Composable
 private fun BoxScope.SelectTrack(s: NativeSession) {
-    val start = (s.selection - 3).coerceIn(0, (s.options.size - 8).coerceAtLeast(0))
+    val languages = s.command == AUDIO || s.command == CAPTIONS
+    val count = if (languages) 7 else 8
+    val start = (s.selection - 3).coerceIn(0, (s.options.size - count).coerceAtLeast(0))
+    val title = when (s.command) {
+        AUDIO -> "Звуковая дорожка"
+        CAPTIONS -> "Субтитры"
+        else -> s.command.title
+    }
     Column(Modifier.align(Alignment.CenterEnd).padding(end = 36.dp)
-        .width(278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp)).padding(17.dp),
+        .width(if (languages) 336.dp else 278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp)).padding(17.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        TransportText(s.command.title,21,bold = true,modifier = Modifier.padding(start = 9.dp,bottom = 9.dp))
-        for (index in start until minOf(start + 8, s.options.size)) {
+        TransportText(title,21,bold = true,modifier = Modifier.padding(start = 9.dp,bottom = if (languages) 0.dp else 9.dp))
+        if (languages) {
+            val current = s.activeLanguage(s.command)?.label ?: "Авто"
+            TransportText("Сейчас · $current",13,muted,modifier = Modifier.padding(start = 9.dp,bottom = 8.dp))
+        }
+        for (index in start until minOf(start + count, s.options.size)) {
             val item = s.options[index]
             val focus = s.selection == index
             val color = if (focus) ink else foreground
-            Row(Modifier.fillMaxWidth().height(43.dp).highlight(focus)
+            Row(Modifier.fillMaxWidth().height(if (languages) 51.dp else 43.dp).highlight(focus)
                 .background(if (focus) foreground else Color.Transparent,RoundedCornerShape(11.dp))
                 .padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                TransportText(item.label, 15, color, true, Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    TransportText(item.label, 15, color, true)
+                    if (item.detail.isNotBlank()) TransportText(item.detail,13,if (focus) ink else muted)
+                }
                 if (index == 0 && s.command == QUALITY && item.active && s.height > 0) {
                     TransportText("${s.height}p",14,color,modifier = Modifier.padding(end = 8.dp))
                 }

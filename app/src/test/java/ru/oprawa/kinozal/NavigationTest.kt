@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationTest {
+    @Test fun upLeavesOnlyTheFirstRowOfThePlaybackGuide() {
+        assertNull(moveInGuide(0, Remote.UP, 4, true))
+        assertEquals(0, moveInGuide(1, Remote.UP, 4, true))
+        assertEquals(0, moveInGuide(0, Remote.UP, 4, false))
+        assertEquals(1, moveInGuide(0, Remote.DOWN, 4, true))
+        assertNull(moveInGuide(0, Remote.UP, 1, true))
+    }
     @Test fun changingRowsPreservesColumn() {
         assertEquals(3,nextIndex(1,Remote.DOWN,7,2))
         assertEquals(1,nextIndex(3,Remote.UP,7,2))

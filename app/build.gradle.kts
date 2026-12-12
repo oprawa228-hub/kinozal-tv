@@ -51,9 +51,9 @@ android {
         applicationId = "ru.oprawa.kinozal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         buildConfigField("boolean", "LOCAL_SAMPLES", "false")
-        versionName = "0.4.0-preview.2"
+        versionName = "0.4.0-preview.3"
     }
     val localKey = rootProject.file(".local/kinozal-debug.keystore")
     if (localKey.exists()) signingConfigs.getByName("debug") { storeFile = localKey }
@@ -89,6 +89,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.11.4")
     implementation("androidx.tv:tv-material:1.1.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("com.google.zxing:core:3.5.3")
     implementation(libs.player.core)
     implementation(libs.hls)
     implementation(libs.player.ui)

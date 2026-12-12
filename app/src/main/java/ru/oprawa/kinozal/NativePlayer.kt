@@ -61,7 +61,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             }
         }
     }
-    val raw = rememberSponsor(film, library)
+    val sponsor = rememberSponsorStatus(film, library)
+    val raw = sponsor.markers
     // Never use a catalogue duration, especially for adaptive streams with changing windows.
     val segments = remember(raw, session.duration) { normalize(raw, session.duration) }
     val latest by rememberUpdatedState(segments)
@@ -120,6 +121,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
+                    subtitleView?.setFractionalTextSize(.05f,true)
+                    subtitleView?.setBottomPaddingFraction(.065f)
                     isFocusable = false
                     player = session.player
                 }
@@ -128,16 +131,20 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             onRelease = { it.player = null },
             update = { view ->
                 view.player = session.player
-                view.subtitleView?.setBottomPaddingFraction(when (session.panel) {
-                    NativePanel.BAR -> .41f
-                    NativePanel.SEEK -> .18f
+                // Positioned WebVTT cues ignore bottomPaddingFraction. Reserve the actual
+                // space under the panel while keeping the video and the text size fixed.
+                val bottom = when (session.panel) {
+                    NativePanel.BAR -> .46f
+                    NativePanel.SEEK -> .44f
                     NativePanel.CHAPTERS -> .40f
-                    else -> .08f
-                })
+                    else -> 0f
+                }
+                val side = if(session.panel == NativePanel.CHOICES) .40f else 0f
+                view.subtitleView?.setPadding(0,0,(view.width * side).toInt(),(view.height * bottom).toInt())
             }
         )
         if (session.dim) Box(Modifier.fillMaxSize().background(Color.Black.copy(.55f)))
-        NativeOverlay(session, if (library.marks) segments else emptyList())
+        NativeOverlay(session, if (library.marks) segments else emptyList(), sponsor.label)
         }
         if (showChat) ChatSide(chat,library)
     }
@@ -181,6 +188,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private var previousQuality: TrackSelectionOverride? = null
     private var quality: TrackSelectionOverride? = null
     private var tracks = Tracks.EMPTY
+    private var languages by mutableStateOf<Map<NativeAction,List<NativeOption>>>(emptyMap())
     private var messageUntil = 0L
     private var bufferingSince = started
     var buffering by mutableStateOf(false)
@@ -256,8 +264,11 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     override fun onTracksChanged(tracks: Tracks) {
         this.tracks = tracks
+        languages = listOf(AUDIO,CAPTIONS).associateWith { nativeOptions(it,tracks,null,speed) }
         updateActions()
-        report("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} text=${choices(CAPTIONS).size}")
+        report("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} " +
+            "audioOptions=${choices(AUDIO).size} text=${choices(CAPTIONS).size} " +
+            "sound=${activeLanguage(AUDIO)?.compact} subtitles=${activeLanguage(CAPTIONS)?.compact}")
     }
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -283,8 +294,10 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             command = PLAY
             if (panel == NativePanel.CHOICES) panel = NativePanel.BAR
         } else if (panel == NativePanel.CHOICES) {
+            val focused = options.getOrNull(selection)
             options = choices(command)
-            selection = selection.coerceIn(0, options.lastIndex.coerceAtLeast(0))
+            selection = options.indexOfFirst { it.description == focused?.description }
+                .takeIf { it >= 0 } ?: selection.coerceIn(0, options.lastIndex.coerceAtLeast(0))
         }
     }
 
@@ -413,7 +426,9 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         notice = null
     }
 
-    private fun choices(action: NativeAction) = nativeOptions(action, tracks, quality, speed)
+    private fun choices(action: NativeAction) = languages[action] ?: nativeOptions(action, tracks, quality, speed)
+
+    fun activeLanguage(action: NativeAction) = languages[action]?.firstOrNull { it.active }
 
     private fun choose(option: NativeOption) {
         if (command == SPEED) {
@@ -438,7 +453,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 notifyUser("Переход на ${option.label}")
             }
         }
-        report("Media3 choice=$command value=${option.label} position=${player.currentPosition} play=$playing")
+        report("Media3 choice=$command value=${option.description} position=${player.currentPosition} play=$playing")
         panel = NativePanel.BAR
     }
 

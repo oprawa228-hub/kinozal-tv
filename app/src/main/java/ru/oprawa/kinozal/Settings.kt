@@ -25,20 +25,20 @@ internal enum class Setting(val title: String) {
     READ_SIZE("Текст комментариев"), READ_AVATARS("Аватары"), RANK("Порядок комментариев"),
     CHAT("Показывать чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары"),
     REPEAT("После окончания"), AHEAD("Загружать обложку"),
-    SKIP("Пропуск интеграций"), MARKS("Показывать метки"),
-    PROFILE("Профиль"), INDEX("Расширенный поиск"), RECORD("История просмотров"),
+    SKIP("Рекламные интеграции"), MARKS("Метки на шкале"),
+    IMPORT("Подписки YouTube"), PROFILE("Локальные данные"), INDEX("Расширенный поиск"), RECORD("История просмотров"),
     CLEAR_VIEWS("Очистить просмотры"), SAVE_SEARCH("История поиска"), CLEAR_SEARCH("Очистить запросы"),
     ABOUT("О приложении"), UPDATE("Обновление")
 }
 
 internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
+    SPONSOR("SponsorBlock", SKIP, MARKS),
     PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, DIRECT),
     READING("Чтение", READ_SIZE, READ_AVATARS, RANK),
     LIVE("Трансляции", CHAT, CHAT_SIZE, CHAT_ICONS),
     SHORTS("Shorts", REPEAT, AHEAD),
-    SPONSOR("SponsorBlock", SKIP, MARKS),
-    EXTRA("Дополнительно", PROFILE, INDEX, RECORD, CLEAR_VIEWS, SAVE_SEARCH, CLEAR_SEARCH, ABOUT, UPDATE)
+    EXTRA("Дополнительно", IMPORT, PROFILE, INDEX, RECORD, CLEAR_VIEWS, SAVE_SEARCH, CLEAR_SEARCH, ABOUT, UPDATE)
 }
 
 internal val qualityHeights = listOf(0, 360, 480, 720, 1080, 1440, 2160)
@@ -75,6 +75,7 @@ internal fun Setting.value(library: Library): String {
         AHEAD -> on(library.flag("shortAhead"))
         SKIP -> modeLabel(library.mode)
         MARKS -> on(library.marks)
+        IMPORT -> library.list("subscriptions").size.toString()
         PROFILE -> profiles[library.profile]
         INDEX -> on(library.flag("wikimediaIndex", false))
         RECORD -> on(library.flag("record"))
@@ -129,6 +130,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
     var message by remember { mutableStateOf<String?>(null) }
     val rows = remember(library.revision, group, inside) {
         group.rows.filterNot {
+            (it == PROFILE && !library.hasLegacyProfiles) ||
             (it == CLEAR_VIEWS && library.list("history").isEmpty()) ||
                 (it == CLEAR_SEARCH && readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").isEmpty())
         }
@@ -198,7 +200,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
             CHAT_ICONS -> save("chatAvatars", !library.chatAvatars)
             AHEAD -> save("shortAhead", !library.flag("shortAhead"))
             READ_AVATARS -> save("discussionAvatars", !library.flag("discussionAvatars"))
-            HIDDEN, UPDATE -> detail = item
+            HIDDEN, IMPORT, UPDATE -> detail = item
             DIRECT -> save("directVideo", !library.flag("directVideo",false))
             RESUME -> save("resume", !library.resume)
             MARKS -> save("marks", !library.marks)
@@ -214,6 +216,10 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
 
     when (detail) {
         HIDDEN -> { RestoreRecommendations(library) { detail = null }; return }
+        IMPORT -> { SubscriptionImport(library) { count ->
+            if(count > 0) message = "Добавлено каналов · $count"
+            detail = null
+        }; return }
         UPDATE -> { UpdateScreen { detail = null }; return }
         else -> Unit
     }
@@ -232,7 +238,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                 }
                 Remote.RIGHT, Remote.OK -> when {
                     !inside -> inside = true
-                    !picker && (key == Remote.OK || item in listOf(SECTIONS,PINS,HIDDEN,UPDATE) ||
+                    !picker && (key == Remote.OK || item in listOf(SECTIONS,PINS,HIDDEN,IMPORT,UPDATE) ||
                         choices.isNotEmpty() && !(item == INDEX && library.flag("wikimediaIndex", false))) -> activate()
                     picker && key == Remote.OK -> applyChoice()
                 }
@@ -265,7 +271,11 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
                         SettingsRow(entry.title, entry, item == entry, entry.value(library))
                     }
                     else -> SettingsGroup.entries.forEach { entry ->
-                        SettingsRow(entry.title, entry.rows.first(), group == entry, "")
+                        SettingsRow(entry.title, entry.rows.first(), group == entry, when {
+                            entry != SettingsGroup.SPONSOR -> ""
+                            library.mode == SkipMode.OFF && library.marks -> "Только метки"
+                            else -> modeLabel(library.mode)
+                        })
                     }
                 }
                 if (message != null) Label(message.orEmpty(), 15, Muted, lines = 2,
@@ -281,7 +291,7 @@ private fun SettingsRow(title: String, item: Setting, active: Boolean, value: St
     val icon = when (item) {
         CLOCK, SECTIONS -> Icons.Default.Home
         MOTION, RESUME -> Icons.Default.PlayArrow
-        PROFILE -> Icons.Default.AccountCircle
+        PROFILE, IMPORT -> Icons.Default.AccountCircle
         PINS -> Icons.Default.Star
         RECORD -> Icons.AutoMirrored.Filled.List
         INDEX, SAVE_SEARCH -> Icons.Default.Search

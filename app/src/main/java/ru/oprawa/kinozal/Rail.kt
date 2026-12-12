@@ -111,10 +111,14 @@ fun ListPane(h: HomeState) {
                 item(entry.value,h.shelf==i,end=lib.list(entry.key).size.toString())
             }
             Page.SUBS -> {
-                if(owners.isNotEmpty()) item("Все каналы",h.listIndex==0 && h.channel!="+")
-                val first = (h.listIndex-5).coerceIn(0,(owners.size-6).coerceAtLeast(0))
-                owners.drop(first).take(6).forEach { item(it.title,it.id==h.channel,it,if(lib.isPinned(it.id)) "✓" else "") }
-                item("+  Найти канал",owners.isEmpty() || h.channel=="+")
+                item("Импорт YouTube",h.importRow)
+                if(owners.isNotEmpty()) item("Все каналы",h.channel=="",end=owners.size.toString())
+                if(h.hasMore) item("Ещё видео",h.channel==MORE_ROW,end="${h.loadedOwners}/${owners.size}")
+                val count = if(h.hasMore) 4 else 5
+                val at = if(h.channel=="+") owners.size else h.listIndex
+                val first = (at-count+1).coerceIn(0,(owners.size-count).coerceAtLeast(0))
+                owners.drop(first).take(count).forEach { item(it.title,it.id==h.channel,it,if(lib.isPinned(it.id)) "✓" else "") }
+                item("+  Найти канал",h.channel=="+")
             }
             Page.COLLECTION -> h.collection?.let {
                 if(it.kind == Kind.CHANNEL) {

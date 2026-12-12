@@ -3,9 +3,7 @@ package ru.oprawa.kinozal
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.util.LruCache
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,10 +26,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -81,35 +76,10 @@ fun WatchClock() {
     }
 }
 
-private val thumbs = object: LruCache<String,Bitmap>(28*1024*1024) {
-    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-}
-private val imageLimit = Semaphore(5)
-private fun fetchImage(path: String): Bitmap? {
-    val url = URL(path)
-    if(url.protocol != "https" || listOf("ytimg.com","ggpht.com","googleusercontent.com","tilvids.com").none {
-        url.host == it || url.host.endsWith(".$it")
-    }) return null
-    val connection = url.openConnection() as HttpURLConnection
-    return try {
-        connection.connectTimeout = 5000
-        connection.readTimeout = 5500
-        connection.instanceFollowRedirects = false
-        if(connection.responseCode == 200) connection.inputStream.use { BitmapFactory.decodeStream(it) } else null
-    } finally { connection.disconnect() }
-}
-
-internal suspend fun prefetchPoster(film: Film) = withContext(Dispatchers.IO) {
-    if (!film.youtube || !film.short || !film.id.matches(Regex("[a-zA-Z0-9_-]{11}"))) return@withContext
-    val link = film.thumb.takeIf { it.startsWith("https://") } ?: "https://i.ytimg.com/vi/${film.id}/hqdefault.jpg"
-    if(thumbs.get(link) != null) return@withContext
-    imageLimit.withPermit {
-        if(thumbs.get(link) == null) {
-            val bitmap = runCatching { fetchImage(link) }.getOrNull()
-            ensureActive()
-            if(bitmap != null) thumbs.put(link,bitmap)
-        }
-    }
+internal suspend fun prefetchPoster(film: Film) {
+    if (!film.youtube || !film.short || film.kind != Kind.VIDEO) return
+    val request = posterRequest(film)?.takeIf { it.video } ?: return
+    PosterStore.load(request, large = false)
 }
 
 // The sample video exists in src/debug only, so release must not link its resource ID.
@@ -134,33 +104,27 @@ internal val coverGradient = Brush.linearGradient(
 @Composable
 fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, backdrop: Brush = coverGradient) {
     val context = LocalContext.current.applicationContext
-    val youtubeVideo = film.youtube && film.kind == Kind.VIDEO && film.id.matches(Regex("[a-zA-Z0-9_-]{11}"))
     val local = BuildConfig.DEBUG && !film.youtube && film.stream.isEmpty()
-    val address = when {
-        local -> "iceland"
-        youtubeVideo && large -> "https://i.ytimg.com/vi/${film.id}/maxresdefault.jpg"
-        film.thumb.startsWith("https://") -> film.thumb
-        youtubeVideo -> "https://i.ytimg.com/vi/${film.id}/hqdefault.jpg"
-        else -> ""
+    val request = remember(film.id, film.kind, film.youtube, film.thumb, film.short, local) {
+        if (local) PosterRequest("iceland") else posterRequest(film)
     }
-    val image by key(address) {
-        produceState<Bitmap?>(thumbs.get(address)) {
-            if(value != null || address.isEmpty()) return@produceState
-            value = withContext(Dispatchers.IO) {
-                imageLimit.withPermit {
-                    thumbs.get(address) ?: runCatching {
-                        if(local) debugPoster(context)
-                        else fetchImage(address) ?: if(youtubeVideo && large) fetchImage("https://i.ytimg.com/vi/${film.id}/hqdefault.jpg") else null
-                    }.getOrNull()?.also { thumbs.put(address,it) }
-                }
-            }
+    val fullSize = large || LocalDensity.current.density > 2f
+    val image by key(request, fullSize) {
+        produceState<Bitmap?>(request?.let(PosterStore::cached)) {
+            if (request == null) return@produceState
+            val debugFrame: (() -> Bitmap?)? = if (local) ({ debugPoster(context) }) else null
+            val bitmap = PosterStore.load(request, fullSize, debugFrame) { value = it }
+            if (bitmap != null) value = bitmap
         }
     }
     Box(modifier.background(backdrop),contentAlignment=Alignment.Center) {
         val content = image
-        if(content != null) Image(content.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
-        else if(film.kind == Kind.CHANNEL) Label(film.title.take(1).uppercase(),14,bold=true)
-        else if(!film.youtube && !local && address.isEmpty()) Label("HLS",26,Muted,true)
+        if (content != null) {
+            val scale = if (film.short && content.width < content.height) ContentScale.Fit else ContentScale.Crop
+            Image(content.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale,
+                filterQuality = FilterQuality.High)
+        } else if (film.kind == Kind.CHANNEL) Label(film.title.take(1).uppercase(),14,bold=true)
+        else if (!film.youtube && !local && request == null) Label("HLS",26,Muted,true)
     }
 }
 

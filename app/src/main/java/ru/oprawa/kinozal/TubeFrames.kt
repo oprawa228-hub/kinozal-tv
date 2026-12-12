@@ -9,11 +9,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import org.schabi.newpipe.extractor.stream.Frameset
 import java.net.URI
-import kotlin.math.abs
 
 private const val SHEETS = 4
-private const val MAX_PIXELS = 524288
-private const val MAX_BYTES = 524288
+// Four RGB_565 sheets of 320 x 180 tiles (5 x 5) take about 11 MiB in total.
+private const val MAX_PIXELS = 1500000
+private const val MAX_BYTES = 1500000
 
 internal data class TubeCell(val page: Int, val x: Int, val y: Int)
 
@@ -34,7 +34,7 @@ internal class TubeFrameGrid(private val set: Frameset, private val videoId: Str
     private val step = set.durationPerFrame.toLong()
     private val perPage = columns * rows
 
-    fun usable(): Boolean = width in 48..320 && height in 24..320 &&
+    fun usable(): Boolean = width in 48..480 && height in 24..480 &&
         columns in 1..32 && rows in 1..32 && step in 1..600000 &&
         width * columns <= 2048 && height * rows <= 2048 && width * height * perPage <= MAX_PIXELS &&
         set.urls.size in 1..2048 && count in 1..(set.urls.size * perPage) && url(0) != null
@@ -71,14 +71,22 @@ internal class TubeFrameGrid(private val set: Frameset, private val videoId: Str
         }.distinct().take(SHEETS)
 }
 
-internal fun tubeFrameGrid(frames: List<Frameset>, videoId: String): TubeFrameGrid? =
+internal fun tubeFrameLevels(frames: List<Frameset>, videoId: String): List<TubeFrameGrid> =
     frames.asSequence().take(12).map { TubeFrameGrid(it, videoId) }
-        .filter { it.usable() }.minByOrNull { abs(160 - it.width) }
+        .filter { it.usable() }.sortedWith(
+            compareByDescending<TubeFrameGrid> { minOf(it.width * 9, it.height * 16) }
+                .thenByDescending { it.width * it.height }
+        ).distinctBy { it.width to it.height }.take(2).toList()
+
+internal fun tubeFrameGrid(frames: List<Frameset>, videoId: String): TubeFrameGrid? =
+    tubeFrameLevels(frames, videoId).firstOrNull()
 
 @Composable
 internal fun BindTubeFrames(session: NativeSession, frames: List<Frameset>) {
     if (!session.wantPreviews || session.live || frames.isEmpty()) return
-    val grid = remember(session, frames) { tubeFrameGrid(frames,session.film.id) } ?: return
+    val levels = remember(session, frames) { tubeFrameLevels(frames,session.film.id) }
+    var level by remember(levels) { mutableIntStateOf(0) }
+    val grid = levels.getOrNull(level) ?: return
     val cache = remember(session, grid) { mutableStateMapOf<Int, ImageBitmap>() }
     DisposableEffect(session, grid) {
         val board = ChapterBoard { time, end ->
@@ -109,9 +117,16 @@ internal fun BindTubeFrames(session: NativeSession, frames: List<Frameset>) {
             delay(100)
             for (page in pages) {
                 if (page in cache || SystemClock.elapsedRealtime() < (retryAt[page] ?: 0L)) continue
-                val url = grid.url(page) ?: continue
-                val image = chapterSheet(url, MAX_BYTES) { w, h -> grid.accepts(page,w,h) }
+                val image = grid.url(page)?.let { url ->
+                    chapterSheet(url, MAX_BYTES) { w, h -> grid.accepts(page,w,h) }
+                }
                 if (image == null) {
+                    // A listed sheet can be absent or too large. Try one smaller level, with
+                    // fresh page indices and timestamps, before giving up on the first frame.
+                    if (cache.isEmpty() && level == 0 && levels.size > 1) {
+                        level = 1
+                        return@collectLatest
+                    }
                     retryAt[page] = SystemClock.elapsedRealtime() + 30000
                     continue
                 }

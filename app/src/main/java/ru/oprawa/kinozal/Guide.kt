@@ -60,6 +60,9 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
     }
 }
 
+internal fun moveInGuide(row: Int, key: Remote, size: Int, playing: Boolean): Int? =
+    if (playing && key == Remote.UP && row == 0) null else nextIndex(row, key, size, 1)
+
 @Composable
 fun Guide(h: HomeState, playing: Film?, back: () -> Unit, play: (Film) -> Unit) {
     val items = remember { (listOfNotNull(playing,h.featuredFilm.takeIf { h.hasHero }) + h.grid() + h.picks()).distinctBy { it.key } }
@@ -69,7 +72,7 @@ fun Guide(h: HomeState, playing: Film?, back: () -> Unit, play: (Film) -> Unit) 
     UpperKeys { key ->
         when(key) {
             Remote.BACK,Remote.LEFT -> back()
-            Remote.UP,Remote.DOWN -> index = nextIndex(index,key,items.size,1)
+            Remote.UP,Remote.DOWN -> moveInGuide(index,key,items.size,playing != null)?.let { index = it } ?: back()
             Remote.OK -> if(candidate.key == playing?.key) back() else {
                 if (playing == null) h.guideKey = candidate.key
                 play(candidate)

@@ -40,8 +40,12 @@ private fun Feeds(h: HomeState) {
     val current = h.group
     val owners = h.subscriptions
     LaunchedEffect(owners) {
-        if(h.selectedChannel == null && h.channel != "+") h.channel = ""
-        if(owners.isEmpty()) h.fetched.remove("subs/all")
+        if(h.previousOwners == owners) return@LaunchedEffect
+        h.previousOwners = owners
+        if (h.selectedChannel == null && h.channel !in listOf("+",IMPORT_ROW)) h.channel = ""
+        h.nextBatch = 0
+        h.loadedOwners = 0
+        h.fetched.remove("subs/all")
     }
     LaunchedEffect(h.area,h.page,h.grid().size) {
         if(h.inChannel && h.grid().isEmpty()) h.collectionAction = 0
@@ -53,13 +57,28 @@ private fun Feeds(h: HomeState) {
         h.busy = false
         val toLoad: List<Film> = when(h.page) {
             Page.COLLECTION -> listOfNotNull(h.collection)
-            Page.SUBS -> if(h.channel == "+") emptyList() else h.selectedChannel?.let(::listOf) ?: owners
+            Page.SUBS -> if(current == "subs/actions") emptyList() else h.selectedChannel?.let(::listOf) ?: owners
             else -> emptyList()
         }
         if(toLoad.isEmpty()) return@LaunchedEffect
         h.busy = true
         try {
             delay(180)
+            if(current == "subs/all") {
+                val start = h.nextBatch.coerceIn(0,owners.lastIndex)
+                val page = owners.drop(start).take(FEED_BATCH)
+                val previous = if(start == 0) emptyList() else h.fetched[current].orEmpty()
+                val success = subscriptionFeed(page,access) { batch ->
+                    if(h.group == current) h.fetched[current] = newestVideos(previous + batch)
+                }
+                ensureActive()
+                h.failure = !success
+                if(success) {
+                    h.loadedOwners = start + page.size
+                    if(h.channel == MORE_ROW) h.channel = ""
+                } else if(previous.isNotEmpty()) h.message = "Не удалось получить ещё видео. Нажмите ОК для повтора."
+                return@LaunchedEffect
+            }
             val rows = toLoad.chunked(4).flatMap { batch ->
                 batch.map { owner ->
                     async {
@@ -105,7 +124,15 @@ fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, play: (Film) 
                 Editor(h,h.area == Area.EDIT_SECTIONS) { h.area = Area.SETTINGS }
             }
         }
-        if(h.area == Area.WITHIN) {
+        if(h.area == Area.IMPORT) {
+            SubscriptionImport(lib) { added ->
+                if(added > 0) {
+                    h.channel = ""
+                    h.message = "Добавлено каналов · $added"
+                }
+                h.area = Area.LIST
+            }
+        } else if(h.area == Area.WITHIN) {
             Search(h.within, lib, false, ::open, { h.area = Area.LIST },
                 channelPosts = h.grid(), channelName = h.collection?.title)
         } else if(h.area == Area.FIND) {
@@ -247,12 +274,13 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
             val text = when {
                 h.busy -> "Получаем видео…"
                 h.failure || h.page == Page.SHORTS && h.feedFailed -> "Не удалось загрузить видео"
-                h.page == Page.SUBS && h.subscriptions.isEmpty() -> "Выберите каналы через поиск"
+                h.page == Page.SUBS && h.importRow -> "Перенесите подписки из Google Takeout с телефона или откройте файл на ТВ."
+                h.page == Page.SUBS && h.channel == "+" -> "Найдите канал по названию или ссылке."
                 h.page == Page.SHORTS -> if(h.online.isEmpty()) "Загружаем Shorts…" else "В подборке пока нет Shorts"
                 else -> "Здесь пока нет видео"
             }
             Spacer(Modifier.height(40.dp))
-            Label(text,18,Muted)
+            Label(text,18,Muted,lines=3)
             if(h.failure || h.page==Page.SHORTS && h.feedFailed) { Spacer(Modifier.height(15.dp)); Chip("Повторить",h.area == Area.LIST || h.area == Area.GRID) }
         } else for(row in 0..1) {
             val at = first + row*columns
