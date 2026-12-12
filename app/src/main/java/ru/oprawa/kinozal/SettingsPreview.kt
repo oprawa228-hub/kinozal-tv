@@ -192,7 +192,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
         Spacer(Modifier.height(7.dp))
         val note = when (item) {
             ACCOUNT -> if (library.signedIn)
-                "Нажмите ОК, чтобы управлять подключением на этом телевизоре."
+                "Нажмите ОК, чтобы выбрать канал или настроить историю просмотров."
             else "Нажмите ОК и подтвердите вход на телефоне."
             CLOCK -> "Дата и время на главной и в разделе «Для вас»."
             MOTION -> "Плавное раскрытие бокового меню."

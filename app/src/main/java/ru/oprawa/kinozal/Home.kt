@@ -105,20 +105,24 @@ private fun Feeds(h: HomeState) {
 }
 
 @Composable
-internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, changed:(Boolean)->Unit, play: (Film) -> Unit) {
+internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, play: (Film) -> Unit) {
     val host = checkNotNull(androidx.activity.compose.LocalActivity.current)
     val needsIdentity = h.connected && (h.area == Area.SETTINGS || h.area == Area.ACCOUNT)
     LaunchedEffect(h,needsIdentity) {
-        if(needsIdentity && h.identity == null) {
+        if(needsIdentity && (h.identity == null || h.profiles.isEmpty())) {
             h.identityLoading = true
-            try { h.identity = tv.identity() }
+            try {
+                h.profiles = tv.profiles()
+                h.identity = h.profiles.singleOrNull { it.selected }?.identity ?: tv.identity()
+            }
             catch(e: CancellationException) { throw e }
             catch(_: Exception) { /* Session actions remain available when the name is unavailable. */ }
             finally { h.identityLoading = false }
         }
     }
     if(h.area == Area.ACCOUNT) {
-        AccountScreen(h.connected, tv::login, tv::logout, changed, h.identity) { h.area = h.beforeAccount }
+        if(h.connected) ChannelSettings(h,tv) { h.area = h.beforeAccount }
+        else AccountScreen(false, tv::login, tv::logout, h.identity) { h.area = h.beforeAccount }
         return
     }
     if(h.connected) PersonalFeeds(h,tv) else Feeds(h)

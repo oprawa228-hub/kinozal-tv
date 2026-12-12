@@ -113,7 +113,7 @@ fun ListPane(h: HomeState) {
             }
             Page.SUBS -> {
                 if(!h.connected) item("Войти в YouTube",h.loginRow)
-                if(owners.isNotEmpty() || h.connected) item("Все каналы",h.channel=="",end=if(h.connected) "" else owners.size.toString())
+                if(owners.isNotEmpty() || h.connected) item(if(h.partialChannels) "Из новых видео" else "Все каналы",h.channel=="",end=if(h.connected && owners.isEmpty()) "" else owners.size.toString())
                 if(h.connected && owners.isEmpty() && h.channelsLoading) Label("Загрузка каналов…",14,Muted,modifier=Modifier.padding(10.dp))
                 if(h.connected && h.channelsFailed && !h.channelsLoading && owners.isEmpty()) Label("Каналы не загрузились. ОК — повторить.",14,Muted,lines=3,modifier=Modifier.padding(10.dp))
                 if(h.hasMore) item("Ещё видео",h.channel==MORE_ROW,end="${h.loadedOwners}/${owners.size}")

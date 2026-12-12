@@ -43,12 +43,10 @@ internal fun AccountScreen(
     signedIn: Boolean,
     login: suspend ((TvCode) -> Unit) -> Unit,
     logout: suspend () -> Unit,
-    done: (Boolean) -> Unit,
     identity: AccountIdentity?,
     back: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val onDone by rememberUpdatedState(done)
     var request by remember { mutableStateOf<Job?>(null) }
     var challenge by remember { mutableStateOf<TvCode?>(null) }
     var problem by remember { mutableStateOf<LoginIssue?>(null) }
@@ -96,7 +94,6 @@ internal fun AccountScreen(
             request = null
             challenge = null
             problem = failure
-            if (failure == null) onDone(connecting)
         }
         request = task
         task.start()
@@ -158,13 +155,13 @@ internal fun AccountScreen(
                     Label(identity?.name?.ifBlank { identity.handle } ?: "Аккаунт YouTube", 30, bold = true, lines = 2)
                     if(identity != null && identity.handle.isNotBlank() && identity.name.isNotBlank()) Label(identity.handle,17,Muted)
                     Spacer(Modifier.height(14.dp))
-                    Label("Вы разрешили Кинозалу читать данные YouTube. Здесь можно отключить аккаунт.",
+                    Label("После отключения персональные разделы и отправка просмотров с этого телевизора станут недоступны.",
                         17, Muted, lines = 4)
                 }
                 else -> {
                     Label("Вход в YouTube", 34, bold = true)
                     Spacer(Modifier.height(14.dp))
-                    Label("Кинозал — неофициальный клиент. Google может запросить право управлять YouTube. Кинозал использует доступ для чтения ваших лент.",
+                    Label("Кинозал — неофициальный клиент. Google может запросить право управлять YouTube. Кинозал читает ваши ленты и может отправлять просмотры с вашего согласия.",
                         17, Muted, lines = 5)
                     Spacer(Modifier.height(12.dp))
                     Label("Google может назвать сеанс «YouTube на телевизоре». Подтверждайте только свой запрос на сайте Google или YouTube. Не вводите пароль в Кинозале.",

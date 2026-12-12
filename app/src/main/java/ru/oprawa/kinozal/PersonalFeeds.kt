@@ -51,6 +51,12 @@ internal suspend fun nextAccountPage(
     return AccountPage(items.values.toList(),page)
 }
 
+// If YouTube supplied recent videos but no directory, keep their real authors reachable.
+// Never borrow suggestions from Home, search, watch history or the guest's saved lists.
+internal fun recentSubscriptionAuthors(videos: List<Film>): List<Film> = videos.asSequence()
+    .filter { it.kind == Kind.VIDEO && it.youtube && it.author.isNotBlank() && Resource(Kind.CHANNEL,it.channelId).valid }
+    .mapNotNull { it.channel() }.distinctBy { it.id }.toList()
+
 /** Pages only live in the current account's composition. Never cache or merge with guest feeds. */
 @Composable
 internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
@@ -82,7 +88,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 token = result.next
                 if(token != null) delay(150)
             } while(token != null && seen.add(token) && seen.size < 150)
-            if(h.channel !in channels) h.channel = ""
+            if(channels.isNotEmpty() && h.channel !in channels) h.channel = ""
             h.fetched["channels"] = channels.values.toList()
         } catch(e: CancellationException) { throw e }
         catch(_: Exception) {
@@ -94,7 +100,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
         if(owner != null) {
             // Some TV channel endpoints contain only the featured shelf. Prefer the
             // channel's public upload feed to unrelated shelves in that case.
-            if(owner.kind == Kind.CHANNEL && next == null) {
+            if(owner.kind == Kind.CHANNEL && !owner.id.startsWith("tvtab:") && next == null) {
                 val rows = try { Catalog.videos(owner) }
                     catch(e: CancellationException) { throw e }
                     catch(_: Exception) { emptyList() }
@@ -113,7 +119,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 if(h.subscriptions.isEmpty() && h.channelsLoading)
                     snapshotFlow { !h.channelsLoading || h.subscriptions.size >= FEED_BATCH }.first { it }
             }
-            val channels = h.subscriptions
+            val channels = h.fetched["channels"].orEmpty()
             if(channels.isEmpty()) {
                 if(error != null || h.channelsFailed) throw (error ?: java.io.IOException())
                 return@nextAccountPage AccountPage(emptyList())
@@ -121,13 +127,16 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             val start = next?.substringAfter('/')?.toIntOrNull() ?: 0
             val owners = channels.drop(start).take(FEED_BATCH)
             var posts: List<Film> = emptyList()
-            if(!subscriptionFeed(owners,ProviderAccess()) { posts = it }) throw java.io.IOException()
+            val loaded = collectSubscriptions(owners,ProviderAccess(),{ channel,access ->
+                if(channel.id.startsWith("tvtab:")) tv.collection(channel).items else Catalog.videos(channel,access)
+            }) { posts = it }
+            if(!loaded) throw java.io.IOException()
             val more = start + owners.size
             AccountPage(posts,if(more < channels.size || h.channelsLoading && owners.isNotEmpty()) "uploads/$more" else null)
         } else tv.fetch(checkNotNull(section),next)
     }
 
-    fun display(result: AccountPage, append: Boolean) {
+    suspend fun display(result: AccountPage, append: Boolean) {
         val existing = if(!append) emptyList() else if(group == "HOME") h.online else h.fetched[group].orEmpty()
         val items = (existing + result.items).distinctBy { it.key }
         if(group == "HOME") {
@@ -138,8 +147,10 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 if(h.origin == Area.WALL) h.origin = Area.HERO
             }
         } else {
-            val uploads = group == "subs/all" && h.continuations[group]?.startsWith("uploads/") == true && append
-            h.fetched[group] = if(uploads) items.sortedByDescending { it.published } else items
+            h.fetched[group] = if(group.startsWith("subs/")) withContext(Dispatchers.Default) {
+                chronologicalSubscriptions(items)
+            } else items
+            if(group == "subs/all" && !append && h.channel != "" && h.selectedChannel == null) h.channel = ""
         }
         if(result.next == null || (append && items.size == existing.size)) h.continuations.remove(group)
         else h.continuations[group] = result.next

@@ -36,6 +36,12 @@ private val AccountFeed.destination: String get() = when (this) {
 
 private fun String.validPageKey() = length in 1..65536 && none { it.isWhitespace() || it.isISOControl() }
 
+private fun JSONObject?.pageToken(allowReload: Boolean = false): String {
+    val value = part("nextContinuationData")?.opt("continuation") as? String
+        ?: if (allowReload) part("reloadContinuationData")?.opt("continuation") as? String else null
+    return value?.takeIf { it.validPageKey() }.orEmpty()
+}
+
 /** The caller owns identity, client context and transport. One read per page, no state across users. */
 internal suspend fun accountBrowse(
     feed: AccountFeed, next: String? = null, request: suspend (JSONObject) -> JSONObject
@@ -112,7 +118,6 @@ private fun JSONObject.metadata() = part("metadata","tileMetadataRenderer")
 private fun JSONObject.title(): String = label("title").ifEmpty { label("headline") }
     .ifEmpty { metadata().label("title") }.ifEmpty { part("overlayMetadata").label("primaryText") }.take(500)
 
-private val relativeDate = Regex("""(?:^|\s)(?:сегодня|вчера|только что|now|today|yesterday|just now|(?:\d+\s+)?(?:секунд\p{L}*|минут\p{L}*|час\p{L}*|день|дня|дней|недел\p{L}*|месяц\p{L}*|год\p{L}*|лет) назад|(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago)$""", RegexOption.IGNORE_CASE)
 private val statistics = Regex("""(?:^|\s)(?:просмотр\p{L}*|смотрят|зрител\p{L}*|подписчик\p{L}*|views?|watching|subscribers?|videos?)(?:$|\s)|^(?:[\d.,: ]+|в эфире|live|трансляция|shorts)$""", RegexOption.IGNORE_CASE)
 private fun String.normalized() = replace('\u00a0',' ').replace('\u202f',' ').trim()
 
@@ -129,7 +134,7 @@ private fun JSONObject.author(): Attribution {
     val lines = (tv + web).flatMap { it.label().take(500).split('•','·') }
         .map { it.normalized() }.filter { it.isNotBlank() }
     val published = label("publishedTimeText").ifBlank { metadata.label("publishedTimeText") }
-        .ifBlank { lines.firstOrNull { relativeDate.containsMatchIn(it) }.orEmpty() }.take(100)
+        .ifBlank { lines.firstOrNull { subscriptionDateLabel(it) }.orEmpty() }.take(100)
     val channel = part("channelThumbnailSupportedRenderers","channelThumbnailWithLinkRenderer")
     val avatar = sequenceOf(part("channelThumbnail"), channel.part("thumbnail"), metadata.part("avatar"),
         metadata.part("avatar","avatarViewModel","image"), metadata.part("avatar","thumbnail"),
@@ -144,7 +149,7 @@ private fun JSONObject.author(): Attribution {
     }
     // TV video cards often have no browse link. Only consider the leading label, never a later stat.
     val first = lines.firstOrNull()?.takeUnless { statistics.containsMatchIn(it) ||
-        relativeDate.containsMatchIn(it) || it == published.normalized() }.orEmpty()
+        subscriptionDateLabel(it) || it == published.normalized() }.orEmpty()
     val name = bylines.map { it.label() }.firstOrNull { it.isNotBlank() } ?: first
     val id = sequenceOf(string("channelId"), channel.command().browseId())
         .firstOrNull { it.valid(Kind.CHANNEL) }.orEmpty()
@@ -223,7 +228,7 @@ private val containers = setOf(
     "sectionListRenderer","itemSectionRenderer","gridRenderer","richGridRenderer","playlistVideoListRenderer",
     "horizontalListRenderer","verticalListRenderer","expandedShelfContentsRenderer","richShelfRenderer",
     "reelShelfRenderer","gridShelfViewModel","horizontalCardListRenderer","tvSurfaceContentRenderer",
-    "tvBrowseRenderer","tvSurfaceRenderer","richItemRenderer","richSectionRenderer","shelfRenderer",
+    "tvBrowseRenderer","tvSurfaceRenderer","tvSurfaceContentContinuation","richItemRenderer","richSectionRenderer","shelfRenderer",
     "sectionListContinuation","itemSectionContinuation","gridContinuation","richGridContinuation",
     "playlistVideoListContinuation","horizontalListContinuation","verticalListContinuation",
     "appendContinuationItemsAction","reloadContinuationItemsCommand"
@@ -248,8 +253,56 @@ private fun JSONObject.destinationId(): String = command().browseId().ifEmpty { 
     .ifEmpty { string("browseId") }.ifEmpty { string("tabIdentifier").takeIf { it.startsWith("FE") }.orEmpty() }
 
 private fun JSONObject.suggested(): Boolean {
-    val title = label("title").ifEmpty { part("headerRenderer","shelfHeaderRenderer").label("title") }.lowercase()
-    return listOf("recommend","suggest","рекоменд","похож","вам может понравиться").any { it in title }
+    val title = listOf(label("title"),part("headerRenderer","shelfHeaderRenderer").label("title"),
+        label("showMoreText"),label("showFewerText")).joinToString(" ").lowercase().trim()
+    return listOf("recommend","suggest","рекоменд","похож","вам может понравиться","most relevant",
+        "самое актуальное","самые интересные","самое интересное","релевантн","top picks",
+        "самое важное","выбор для вас").any { it in title } || title in setOf("для вас","for you","shorts")
+}
+
+private fun JSONObject.subscriptionSection(): JSONObject? {
+    // A second section can advertise channels outside the subscription directory.
+    val sections = children("sections").mapNotNull { it.part("tvSecondaryNavSectionRenderer") }
+        .filter { it.has("tabs") && !it.suggested() }.toList()
+    return sections.firstOrNull { section ->
+        section.children("tabs").any { wrapper ->
+            tabKinds.any { wrapper.part(it)?.destinationId() == "FEsubscriptions" }
+        }
+    } ?: sections.firstOrNull()
+}
+
+private fun JSONObject?.continuationCommand(): String {
+    val direct = part("continuationCommand")?.opt("token") as? String
+    if (direct != null && direct.validPageKey()) return direct
+    return part("commandExecutorCommand").children("commands").take(16)
+        .mapNotNull { it.part("continuationCommand")?.opt("token") as? String }
+        .firstOrNull { it.validPageKey() }.orEmpty()
+}
+
+// Some TV pages combine a long, unlabelled preview strip and several compact
+// rows of recent uploads. Only discard an oversized leading strip when the
+// following rows actually form a compact shelf grid. Keep partial final rows.
+private fun JSONObject.subscriptionGridStart(): Int {
+    val rows = optJSONArray("contents") ?: return 0
+    if (rows.length() !in 2..8192) return 0
+    var pendingStrip = false
+    for (index in 0 until rows.length()) {
+        val row = rows.optJSONObject(index) ?: continue
+        val shelf = row.part("shelfRenderer")
+        val content = shelf.part("content")
+        val grid = row.part("gridRenderer") ?: content.part("gridRenderer")
+        val items = grid?.optJSONArray("items") ?: content.part("horizontalListRenderer")?.optJSONArray("items")
+            ?: return 0
+        if (shelf?.suggested() == true || grid?.suggested() == true ||
+            "SHORTS" in shelf.string("tvhtml5ShelfRendererType")) continue
+        val labelled = shelf.label("title").isNotBlank() ||
+            shelf.part("headerRenderer","shelfHeaderRenderer").label("title").isNotBlank() ||
+            grid.label("title").isNotBlank()
+        if (labelled) return 0
+        if (items.length() > 4) pendingStrip = true
+        else if (items.length() > 0) return if (pendingStrip && shelf != null) index else 0
+    }
+    return 0
 }
 
 private fun JSONObject.validateBrowse() {
@@ -262,14 +315,20 @@ private fun JSONObject.validateBrowse() {
 }
 
 /** Call only on FEsubscriptions. Its TV side menu is separate from the recommendations and videos. */
-internal suspend fun extractSubscriptionChannels(response: JSONObject): List<Film> {
+internal suspend fun extractSubscriptionChannels(
+    response: JSONObject,
+    localTab: ((title: String, image: String, reload: String) -> Film)? = null
+): List<Film> {
     val context = currentCoroutineContext()
     context.ensureActive()
     response.validateBrowse()
-    return SubscriptionMenu(context).read(response)
+    return SubscriptionMenu(context,localTab).read(response)
 }
 
-private class SubscriptionMenu(private val context: CoroutineContext) {
+private class SubscriptionMenu(
+    private val context: CoroutineContext,
+    private val localTab: ((String,String,String) -> Film)? = null
+) {
     private val found = linkedMapOf<String,Film>()
     private var remaining = 24000
 
@@ -280,11 +339,11 @@ private class SubscriptionMenu(private val context: CoroutineContext) {
         return found.values.toList()
     }
 
-    private fun entry(item: JSONObject) {
+    private fun entry(item: JSONObject, isTab: Boolean = false, channelList: Boolean = false) {
         val target = item.destinationId()
         if (target.isNotEmpty() && !target.valid(Kind.CHANNEL) && target != "FEsubscriptions") return
         val id = sequenceOf(item.string("channelId"), item.string("tabIdentifier"),
-            item.string("contentId"), item.string("guideEntryId"), target).firstOrNull { it.valid(Kind.CHANNEL) } ?: return
+            item.string("contentId"), item.string("guideEntryId"), target).firstOrNull { it.valid(Kind.CHANNEL) }
         if (target.valid(Kind.CHANNEL) && target != id) return
         if (item.has("videoId") || item.command().part("watchEndpoint") != null ||
             listOf(item,item.part("subscribeButton","subscribeButtonRenderer")).any {
@@ -293,7 +352,18 @@ private class SubscriptionMenu(private val context: CoroutineContext) {
         val title = item.title().ifBlank { item.label("formattedTitle") }.ifBlank { item.label("text") }
         if (title.isBlank()) return
         val image = item.cover().ifEmpty { item.part("avatar").art() }
-        found.putIfAbsent(id, Film(id,title.take(500),title.take(200),kind = Kind.CHANNEL,channelId = id,thumb = image))
+        if (id != null) {
+            found.putIfAbsent(id, Film(id,title.take(500),title.take(200),kind = Kind.CHANNEL,channelId = id,thumb = image))
+        } else if (isTab && localTab != null && (image.isNotEmpty() || channelList) && !item.suggested()) {
+            // TV sometimes exposes no public UC id at all. The item's reload command
+            // is valid only for opening this subscribed channel in the current account.
+            val surface = item.part("content","tvSurfaceContentRenderer")
+            val token = surface.part("continuation").pageToken(allowReload = true)
+            if (token.isNotEmpty()) {
+                val film = localTab(title.take(500),image,token)
+                found.putIfAbsent(film.id,film)
+            }
+        }
     }
 
     // Narrow allowlist: never descend into video rows, bylines, actions, ads or recommendation shelves.
@@ -322,6 +392,13 @@ private class SubscriptionMenu(private val context: CoroutineContext) {
                 key == "guideSubscriptionsSectionRenderer"
             if (!tv && key !in tabHosts && key !in menuSections) continue
             if (key in menuSections && node.suggested()) continue
+            if (key == "tvSecondaryNavRenderer") {
+                val section = node.subscriptionSection()
+                if (section != null) {
+                    visit(JSONObject().put("tvSecondaryNavSectionRenderer",section),true,depth + 1)
+                    continue
+                }
+            }
             val menu = inside || nav
             if (tv || key in tabHosts || menu) {
                 for (field in navLinks) {
@@ -332,7 +409,18 @@ private class SubscriptionMenu(private val context: CoroutineContext) {
                     node.part(field)?.let { visit(it, menu && (field != "content" || !nav), depth + 1) }
                 }
                 for (field in navLists) {
-                    node.children(field).forEach { visit(it, menu || (tv && field == "tabs"), depth + 1) }
+                    if (field == "tabs" && (tv || nav)) {
+                        val first = node.children(field).firstOrNull()
+                        val lead = tabKinds.firstNotNullOfOrNull { first.part(it) }
+                        val directory = key == "tvSecondaryNavSectionRenderer" && lead?.destinationId() == "FEsubscriptions"
+                        node.children(field).forEachIndexed { index, wrapper ->
+                            if (index % 128 == 0) context.ensureActive()
+                            val tab = tabKinds.firstNotNullOfOrNull { wrapper.part(it) } ?: return@forEachIndexed
+                            // Never turn the all-channels entry into an opaque channel.
+                            entry(tab,isTab = index > 0 || tab.destinationId().isEmpty() && !tab.optBoolean("selected"),
+                                channelList = directory && index > 0)
+                        }
+                    } else node.children(field).forEach { visit(it, menu, depth + 1) }
                 }
             }
         }
@@ -359,6 +447,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     private var inCarousel = false
     private var channelContinuation = false
     private var carouselCount = 0
+    private var carouselCursors = 0
     private var carouselNext: String? = null
     private var remaining = 24000
     private var cursor: String? = null
@@ -378,7 +467,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
             if (found.isNotEmpty()) known = true
         }
         // A single standalone TV row has its own cursor. Multiple shelves have unrelated cursors.
-        if (singleRow && !queueOnly && cursor == null && carouselCount == 1) cursor = carouselNext
+        val lastRowCursor = feed == AccountFeed.SUBSCRIPTIONS && carouselCursors == 1
+        if (singleRow && !queueOnly && cursor == null && (carouselCount == 1 || lastRowCursor)) cursor = carouselNext
         if (found.isEmpty() && nudge && cursor == null) throw AccountFeedNudge()
         if (!known && cursor == null) throw IOException("Не удалось распознать раздел YouTube")
         return AccountPage(found.values.toList(), cursor?.takeUnless { it == previous })
@@ -387,7 +477,10 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     private fun continuation(value: String, depth: Int) {
         if (!value.validPageKey()) return
         if (inCarousel) {
-            if (carouselNext == null) carouselNext = value
+            if (carouselNext == null) {
+                carouselNext = value
+                carouselCursors++
+            }
         } else if (depth < cursorDepth) {
             cursor = value
             cursorDepth = depth
@@ -395,7 +488,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     }
 
     private fun scanTabs(node: JSONObject, depth: Int, shorts: Boolean, trusted: Boolean) {
-        val tabs = sequenceOf("tabs","items","contents").flatMap { node.children(it) }
+        val host = if (feed == AccountFeed.SUBSCRIPTIONS) node.subscriptionSection() ?: node else node
+        val tabs = sequenceOf("tabs","items","contents").flatMap { host.children(it) }
             .mapNotNull { item -> tabKinds.firstNotNullOfOrNull { item.part(it) } }.toList()
         val restrict = feed == AccountFeed.SUBSCRIPTIONS || feed == AccountFeed.CHANNELS
         fun matches(tab: JSONObject): Boolean {
@@ -403,9 +497,14 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
             return !restrict || id.isEmpty() || id == feed.destination
         }
         val selected = tabs.firstOrNull { it.optBoolean("selected") || it.optBoolean("isSelected") }
-        val chosen = selected?.takeIf(::matches)
-            ?: tabs.firstOrNull { matches(it) && it.destinationId() == feed?.destination &&
-                (it.has("content") || it.command().hasContinuation()) }
+        val all = if (feed == AccountFeed.SUBSCRIPTIONS) tabs.firstOrNull { tab ->
+            tab.destinationId() == feed.destination && (tab.has("content") || tab.command().continuationCommand().isNotEmpty())
+        } else null
+        val anonymousAll = if (feed == AccountFeed.SUBSCRIPTIONS && host !== node) tabs.firstOrNull()?.takeIf {
+            it.destinationId().isEmpty() && !it.has("thumbnail") && it.has("content")
+        } else null
+        val chosen = anonymousAll ?: all ?: selected?.takeIf(::matches)
+            ?: tabs.firstOrNull { it.destinationId() == feed?.destination && it.has("content") }
             ?: tabs.singleOrNull { matches(it) && it.has("content") && !it.has("selected") && !it.has("isSelected") }
         val body = chosen.part("content") ?: chosen.part("contents")
         if (body != null) {
@@ -416,13 +515,11 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
         // A TV host may keep the active surface beside its rail, outside the selected tab.
         val surface = node.part("content") ?: node.part("contents") ?: node.part("surface")
         if (surface != null) scan(surface, depth + 1, shorts, trusted)
-        else if (chosen != null) continuation(chosen.command().part("continuationCommand").string("token"), depth)
+        else if (chosen != null) continuation(chosen.command().continuationCommand(), depth)
         else if (tabs.isEmpty()) for (field in listOf("sections","contents","items")) {
             node.children(field).forEach { scan(it, depth + 1, shorts, trusted) }
         }
     }
-
-    private fun JSONObject?.hasContinuation() = part("continuationCommand").string("token").validPageKey()
 
     private fun homeCard(key: String, node: JSONObject, shorts: Boolean): Film? = when (key) {
         in channelCards -> node.channelCard(true, recommendation = true)
@@ -457,7 +554,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                 "continuationItemRenderer" -> {
                     val endpoint = node.part("continuationEndpoint") ?: node.part("button","buttonRenderer","command")
                     if (feed != AccountFeed.CHANNELS || channelList)
-                        continuation(endpoint.part("continuationCommand").string("token"), depth)
+                        continuation(endpoint.continuationCommand(), depth)
                 }
                 in videoCards, in channelCards, in playlistCards, in mixedCards -> {
                     if (feed != AccountFeed.CHANNELS && feed != AccountFeed.SUBSCRIPTIONS) known = true
@@ -475,6 +572,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     }
                 }
                 in containers -> {
+                    if (key == "reloadContinuationItemsCommand" && node.string("slot") == "RELOAD_CONTINUATION_SLOT_HEADER")
+                        continue
                     if (node.has("tabs") && key.startsWith("tv")) {
                         scanTabs(node,depth,shorts,channelList)
                         continue
@@ -492,9 +591,12 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     val horizontal = key == "horizontalListRenderer" || key == "horizontalListContinuation"
                     var trusted = channelList
                     val shelfHeader = node.part("headerRenderer","shelfHeaderRenderer")
-                    if (feed == AccountFeed.SUBSCRIPTIONS && shelf) {
+                    if (feed == AccountFeed.SUBSCRIPTIONS && (shelf || key == "gridRenderer" || key == "reelShelfRenderer")) {
                         val scope = node.destinationId()
-                        if (node.suggested() || scope.startsWith("FE") && scope != feed.destination) continue
+                        val title = node.label("title").ifEmpty { shelfHeader.label("title") }.lowercase().trim()
+                        if (node.suggested() || scope.startsWith("FE") && scope != feed.destination ||
+                            key == "reelShelfRenderer" || "SHORTS" in node.string("tvhtml5ShelfRendererType") ||
+                            node.string("iconType") == "SHORTS" || title in setOf("popular","популярное","популярные видео")) continue
                     }
                     if (feed == AccountFeed.CHANNELS) {
                         if (key == "richSectionRenderer" || key == "reelShelfRenderer") continue
@@ -515,12 +617,15 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     val outerCarousel = inCarousel
                     if (horizontal) {
                         inCarousel = true
+                        if (feed == AccountFeed.SUBSCRIPTIONS) carouselNext = null
                         if (trusted) carouselCount++
                     }
+                    val surface = key == "tvSurfaceContentRenderer" || key == "tvSurfaceContentContinuation"
                     if (feed != AccountFeed.CHANNELS || trusted) {
                         node.children("continuations").take(8).forEach { token ->
-                            continuation(token.part("nextContinuationData").string("continuation"), depth)
+                            continuation(token.pageToken(), depth)
                         }
+                        if (surface) continuation(node.part("continuation").pageToken(),depth)
                     }
                     node.part("content")?.let { scan(it, depth + 1, short, trusted) }
                     node.part("contents")?.let { scan(it, depth + 1, short, trusted) }
@@ -529,11 +634,17 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                         if (list.length() > 8192) throw IOException("Слишком большой раздел YouTube")
                         if (list.length() == 0 && (feed != AccountFeed.CHANNELS || trusted)) known = true
                         val scanningQueue = queueOnly
-                        for (i in 0 until list.length()) {
+                        val start = if (feed == AccountFeed.SUBSCRIPTIONS && field == "contents" &&
+                            key in setOf("sectionListRenderer","sectionListContinuation")) node.subscriptionGridStart() else 0
+                        for (i in start until list.length()) {
                             if (queueOnly && !scanningQueue) break
                             val item = list.optJSONObject(i) ?: continue
                             scan(item, depth + 1, short, trusted)
                         }
+                    }
+                    if (surface && feed == AccountFeed.SUBSCRIPTIONS && found.isEmpty() && !nudge &&
+                        cursor == null && carouselNext == null) {
+                        continuation(node.part("continuation").pageToken(allowReload = true),depth)
                     }
                     inCarousel = outerCarousel
                 }

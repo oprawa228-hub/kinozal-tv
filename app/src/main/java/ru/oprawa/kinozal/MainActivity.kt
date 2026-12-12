@@ -80,11 +80,15 @@ class MainActivity : ComponentActivity() {
         }
         val account = getSharedPreferences("selected", MODE_PRIVATE)
         val tv = TvAccount(this)
+        lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if(event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) tv.close()
+        })
         setContent {
             MaterialTheme {
                 var profile by remember { mutableIntStateOf(account.getInt("profile",0)) }
-                var connected by remember { mutableStateOf(tv.connected) }
-                key(profile, connected) {
+                val channelGeneration by tv.version.collectAsState()
+                key(profile, channelGeneration) {
+                    val connected = remember { tv.connected }
                     val library = remember { Library(this,profile,connected) }
                     val density = LocalDensity.current
                     val textScale = if (library.flag("bigText",false)) 1.15f else 1f
@@ -105,7 +109,11 @@ class MainActivity : ComponentActivity() {
                             if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                         }
-                        if (film == null) Home(home, library, ::switchProfile, tv, { connected = it }) { current = it }
+                        var askHistory by remember { mutableStateOf(connected && !library.prefs.contains("youtubeHistory")) }
+                        if(askHistory) HistoryPermission { enable ->
+                            library.set("youtubeHistory",enable)
+                            askHistory = false
+                        } else if (film == null) Home(home, library, ::switchProfile, tv) { current = it }
                         else key(film.key) {
                             Playing(film, home, library, guide, { guide = it }, { guide = false; current = it }, ::close)
                         }

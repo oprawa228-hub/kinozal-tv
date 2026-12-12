@@ -114,6 +114,7 @@ class HomeState(val lib: Library) {
     var retry by mutableIntStateOf(0)
     var channelsFailed by mutableStateOf(false)
     var channelsLoading by mutableStateOf(false)
+    internal var profiles by mutableStateOf(emptyList<AccountProfile>())
     internal var identity by mutableStateOf<AccountIdentity?>(null)
     var identityLoading by mutableStateOf(false)
     val metadata = mutableStateMapOf<String,Film>()
@@ -121,7 +122,9 @@ class HomeState(val lib: Library) {
     var feedFailed by mutableStateOf(false)
     val fetched = mutableStateMapOf<String,List<Film>>()
     val selections = mutableStateMapOf<String,Selection>()
-    val subscriptions get() = if(connected) fetched["channels"].orEmpty() else lib.list("subscriptions")
+    private val authors by derivedStateOf { recentSubscriptionAuthors(fetched["subs/all"].orEmpty().map(::detailed)) }
+    val partialChannels get() = connected && fetched["channels"].isNullOrEmpty() && authors.isNotEmpty()
+    val subscriptions get() = if(connected) fetched["channels"].orEmpty().ifEmpty { authors } else lib.list("subscriptions")
     val pins get() = lib.list("pins")
     val menu get() = lib.sections()
     val selectedChannel get() = subscriptions.find { it.id == channel }

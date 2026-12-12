@@ -22,6 +22,121 @@ class AccountDetailsTest {
         JSONObject().put("suggestion", JSONObject().put("simpleText", text)))
     private fun page(vararg rows: JSONObject) = JSONObject().put("contents", JSONArray(rows.toList()))
 
+    private val pageId = "1" + "2".repeat(20)
+    private fun channel(handle: String, id: String? = null, active: Boolean = false): JSONObject {
+        val tokens = JSONArray().put(JSONObject("""{"accountStateToken":{"hasChannel":true}}"""))
+        if (id != null) tokens.put(JSONObject().put("pageIdToken", JSONObject().put("pageId", id)))
+        return JSONObject().put("accountName", "Одинаковое имя").put("channelHandle", handle)
+            .put("hasChannel", true).put("isSelected", active)
+            .put("serviceEndpoint", JSONObject().put("selectActiveIdentityEndpoint",
+                JSONObject().put("supportedTokens", tokens)))
+    }
+
+    private fun profiles(vararg channels: JSONObject): JSONObject {
+        val items = channels.map { JSONObject().put("accountItem", it) }
+        val section = JSONObject().put("accountItemSectionRenderer", page(*items.toTypedArray()))
+        return page(JSONObject().put("accountSectionListRenderer", page(section)))
+    }
+
+    @Test fun listRequestsAskForOwnerAndBrandChannelsOnly() = runBlocking {
+        val result = loadAccountProfiles({ path, body ->
+            assertEquals("account/accounts_list", path)
+            val mask = body.getJSONObject("accountReadMask")
+            assertTrue(mask.getBoolean("returnOwner"))
+            assertTrue(mask.getBoolean("returnBrandAccounts"))
+            assertFalse(mask.getBoolean("returnPersonaAccounts"))
+            profiles(channel("@brand", pageId), channel("@owner", active = true))
+        }, { _, _ -> error("Unexpected second request") })
+        assertEquals(listOf(pageId, null), result.map { it.pageId })
+        assertEquals("@owner", result.single { it.selected }.identity.handle)
+        assertFalse(result.toString().contains(pageId))
+        assertFalse(result.toString().contains("@owner"))
+    }
+
+    @Test fun confirmationRequiresSelectedChannelRegardlessOfOrderOrDisplayName() {
+        val initial = parseAccountProfiles(profiles(channel("@owner", active = true), channel("@brand", pageId)))
+        val target = initial.last()
+        assertFalse(initial.confirmsProfile(target))
+        val switched = parseAccountProfiles(profiles(channel("@brand", pageId, active = true), channel("@owner")))
+        assertTrue(switched.confirmsProfile(target))
+        assertFalse(switched.confirmsProfile(initial.first()))
+        assertTrue(initial.confirmsProfile(switched.last()))
+        assertFalse(switched.confirmsProfile(target.copy(pageId = "123")))
+        assertFalse(switched.confirmsProfile(target.copy(identity = target.identity.copy(handle = "@other"))))
+        assertFalse(switched.map { it.copy(selected = false) }.confirmsProfile(target))
+        assertFalse(switched.map { it.copy(selected = true) }.confirmsProfile(target))
+    }
+
+    @Test fun ownerNeedsAnUnambiguousRowAndAMatchingHandle() {
+        val owner = channel("@owner", active = true)
+        assertTrue(parseAccountProfiles(profiles(owner, channel("@other"))).isEmpty())
+        val known = parseAccountProfiles(profiles(owner.put("isOwner", true), channel("@other")))
+        assertEquals(1, known.size)
+        assertTrue(known.confirmsProfile(known.single()))
+        assertFalse(parseAccountProfiles(profiles(channel("@other", active = true))).confirmsProfile(known.single()))
+        val noHandle = parseAccountProfiles(profiles(channel("", active = true)))
+        assertFalse(noHandle.confirmsProfile(noHandle.single()))
+    }
+
+    @Test fun disabledUnavailableAndChannelCreationRowsAreNotTargets() {
+        val result = parseAccountProfiles(profiles(
+            channel("@owner", active = true),
+            channel("@blocked", "10").put("isDisabled", true),
+            channel("@signedout", "11").put("isSignedOut", true),
+            channel("@create").put("hasChannel", false),
+            channel("@brand").put("isBrandAccount", true),
+            channel("@unknown").put("isOwner", false)
+        ))
+        assertEquals("@owner", result.single().identity.handle)
+    }
+
+    @Test fun malformedDelegationCannotSilentlyBecomeAnOwnerOrAnotherChannel() {
+        for (bad in listOf("", "0", "012", "UC123", "12\n34", "12 ", "١٢", "1".repeat(33))) {
+            assertFalse(validAccountPageId(bad))
+            assertTrue(parseAccountProfiles(profiles(channel("@bad", bad, active = true))).isEmpty())
+        }
+        val malformed = channel("@one", "12", active = true)
+        malformed.getJSONObject("serviceEndpoint").getJSONObject("selectActiveIdentityEndpoint")
+            .getJSONArray("supportedTokens").put(JSONObject("""{"pageIdToken":{"pageId":"13"}}"""))
+        assertTrue(parseAccountProfiles(profiles(malformed, channel("@two", "14"))).isEmpty())
+        assertTrue(parseAccountProfiles(profiles(channel("@one", "1"), channel("@two", "1"))).isEmpty())
+        assertTrue(parseAccountProfiles(profiles(channel("@one", "1", true), channel("@two", "2", true))).isEmpty())
+    }
+
+    @Test fun confirmationNeverFallsBackToPageIdFromAnUnrelatedField() {
+        val row = channel("@brand", active = true).put("pageId", pageId)
+            .put("channelId", "UC123").put("delegatedSessionId", pageId)
+        val result = parseAccountProfiles(profiles(row))
+        assertNull(result.single().pageId)
+        assertFalse(result.confirmsProfile(result.single().copy(pageId = pageId)))
+    }
+
+    @Test fun oauthMayExposeOneChannelAndWebMustAgreeBeforeExpanding() = runBlocking {
+        val tv: DetailsRequest = { _, _ -> profiles(channel("@owner", active = true)) }
+        val same = loadAccountProfiles(tv) { path, body ->
+            assertEquals("account/accounts_list", path)
+            assertEquals("ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER", body.getString("requestType"))
+            assertEquals("SWITCHING_USERS_FULL", body.getString("callCircumstance"))
+            JSONObject().put("actions", JSONArray().put(JSONObject().put("getMultiPageMenuAction",
+                profiles(channel("@owner", active = true), channel("@brand", pageId)))))
+        }
+        assertEquals(2, same.size)
+        val different = loadAccountProfiles(tv) { _, _ ->
+            profiles(channel("@other", active = true), channel("@brand", pageId))
+        }
+        assertEquals("@owner", different.single().identity.handle)
+        val unavailable = loadAccountProfiles(tv) { _, _ -> throw IOException() }
+        assertEquals(different, unavailable)
+    }
+
+    @Test fun signedOutTrackingAndServiceCommandsNeverSupplyProfiles() {
+        val rows = profiles(channel("@other", pageId, true))
+        val wrapper = JSONObject().put("serviceEndpoint", rows).put("responseContext", rows)
+        assertTrue(parseAccountProfiles(wrapper).isEmpty())
+        val out = JSONObject("""{"mainAppWebResponseContext":{"loggedOut":true}}""")
+        assertTrue(parseAccountProfiles(rows.put("responseContext", out)).isEmpty())
+    }
+
     @Test fun activeHeaderContainsOnlyPublicDisplayFields() {
         val result = parseAccountIdentity(menu())!!
         assertEquals(AccountIdentity("Тестовый канал", "@example", "https://yt3.ggpht.com/example"), result)

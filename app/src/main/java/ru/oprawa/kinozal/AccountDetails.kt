@@ -11,6 +11,17 @@ internal data class AccountIdentity(val name: String, val handle: String, val av
     override fun toString() = "AccountIdentity(<redacted>)"
 }
 
+internal data class AccountProfile(val identity: AccountIdentity, val pageId: String?, val selected: Boolean) {
+    override fun toString() = "AccountProfile(<redacted>)"
+}
+
+internal fun accountListBody(): JSONObject = JSONObject().put("accountReadMask", JSONObject()
+    .put("returnOwner", true).put("returnBrandAccounts", true).put("returnPersonaAccounts", false))
+
+internal fun webAccountListBody(): JSONObject = JSONObject()
+    .put("requestType", "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER")
+    .put("callCircumstance", "SWITCHING_USERS_FULL")
+
 internal typealias DetailsRequest = suspend (String, JSONObject) -> JSONObject
 
 private fun String.visibleText(): String = trim().takeIf { value ->
@@ -96,6 +107,84 @@ private fun JSONObject.identityFields(): AccountIdentity? {
     return AccountIdentity(name.ifBlank { handle }, handle, accountPicture())
 }
 
+internal fun validAccountPageId(value: String): Boolean =
+    value.length in 1..32 && value.first() != '0' && value.all { it in '0'..'9' }
+
+// The switcher supplies an opaque decimal Page ID, which can exceed Long.MAX_VALUE.
+// Neither the channel's UC identifier nor any other token represents a Page ID.
+private fun JSONObject.profileRow(): AccountProfile? {
+    if (opt("hasChannel") == false) return null
+    val identity = identityFields() ?: return null
+    val service = optJSONObject("serviceEndpoint")
+    if (has("serviceEndpoint") && service == null) return null
+    val endpoint = service?.optJSONObject("selectActiveIdentityEndpoint")
+    if (service != null && endpoint == null) return null
+    val tokens = endpoint?.optJSONArray("supportedTokens")
+    if (endpoint?.has("supportedTokens") == true && tokens == null) return null
+    var pageId: String? = null
+    if (tokens != null) {
+        if (tokens.length() > 64) return null
+        for (i in 0 until tokens.length()) {
+            val token = tokens.optJSONObject(i) ?: return null
+            if (!token.has("pageIdToken")) continue
+            val id = token.optJSONObject("pageIdToken")?.opt("pageId") as? String ?: return null
+            if (!validAccountPageId(id) || pageId != null && id != pageId) return null
+            pageId = id
+        }
+    }
+    if (pageId == null && (opt("isBrandAccount") == true || opt("isOwner") == false)) return null
+    if (pageId != null && opt("isOwner") == true) return null
+    return AccountProfile(identity, pageId, opt("isSelected") == true)
+}
+
+internal fun parseAccountProfiles(response: JSONObject): List<AccountProfile> {
+    val rows = mutableListOf<AccountProfile>()
+    var explicitOwner: AccountProfile? = null
+    var withoutPageId = 0
+    var invalid = false
+    // Both TV contents and WEB menu actions wrap channels in accountItem rows.
+    // Read only the offered pageIdToken. Do not execute the service endpoint.
+    response.forEachDetail { kind, node ->
+        if (kind != "accountItem" && kind != "accountItemRenderer") return@forEachDetail false
+        val row = node.profileRow()
+        if (row == null) {
+            if (node.opt("isSelected") == true) invalid = true
+        } else if (rows.size >= 128) {
+            invalid = true
+        } else {
+            if (row.pageId == null) {
+                withoutPageId++
+                if (node.opt("isOwner") == true) {
+                    if (explicitOwner != null) invalid = true
+                    explicitOwner = row
+                }
+            }
+            rows.add(row)
+        }
+        true
+    }
+    if (invalid || rows.count { it.selected } > 1) return emptyList()
+    val candidates = rows.filter { row ->
+        row.pageId != null || (withoutPageId == 1 || row === explicitOwner) &&
+            (row.selected || row.identity.handle.isNotBlank())
+    }
+    if (rows.any { it.selected } && candidates.none { it.selected }) return emptyList()
+    if (candidates.distinctBy { it.pageId }.size != candidates.size) return emptyList()
+    return candidates
+}
+
+// Verify the service's response to a new request before changing any stored preference.
+// The owner has no delegated Page ID, so a matching, non-empty channel handle is essential.
+internal fun List<AccountProfile>.confirmsProfile(target: AccountProfile): Boolean {
+    val active = singleOrNull { it.selected } ?: return false
+    if (active.pageId != target.pageId || count { it.pageId == target.pageId } != 1) return false
+    val actual = active.identity.handle
+    val expected = target.identity.handle
+    if (target.pageId == null) return expected.isNotBlank() && actual.equals(expected, ignoreCase = true)
+    if (!validAccountPageId(target.pageId)) return false
+    return actual.isBlank() || expected.isBlank() || actual.equals(expected, ignoreCase = true)
+}
+
 internal fun parseAccountIdentity(response: JSONObject): AccountIdentity? {
     val active = mutableSetOf<AccountIdentity>()
     val selected = mutableSetOf<AccountIdentity>()
@@ -166,6 +255,18 @@ private suspend fun DetailsRequest.read(path: String, body: JSONObject): JSONObj
     return response
 }
 
+internal suspend fun loadAccountProfiles(tv: DetailsRequest, web: DetailsRequest): List<AccountProfile> {
+    val path = "account/accounts_list"
+    val channels = tv.read(path, accountListBody())?.let(::parseAccountProfiles).orEmpty()
+    if (channels.size > 1) return channels
+    val alternate = web.read(path, webAccountListBody())?.let(::parseAccountProfiles).orEmpty()
+    if (channels.isEmpty()) return alternate
+    // OAuth may expose just one active channel. Never merge unrelated lists or
+    // substitute another active channel when the two clients disagree.
+    val current = channels.single()
+    return if (current.selected && alternate.size > 1 && alternate.confirmsProfile(current)) alternate else channels
+}
+
 internal suspend fun loadAccountIdentity(tv: DetailsRequest, web: DetailsRequest): AccountIdentity? {
     tv.read("account/account_menu", JSONObject())?.let(::parseAccountIdentity)?.let { return it }
     tv.read("account/accounts_list", JSONObject())?.let(::parseAccountIdentity)?.let { return it }
@@ -186,6 +287,10 @@ internal suspend fun loadAccountSearches(tv: DetailsRequest, web: DetailsRequest
 
 internal suspend fun TvAccount.identity(): AccountIdentity? = withContext(Dispatchers.Default) {
     loadAccountIdentity(this@identity::readAccount, this@identity::readWebAccount)
+}
+
+internal suspend fun TvAccount.profiles(): List<AccountProfile> = withContext(Dispatchers.Default) {
+    loadAccountProfiles(this@profiles::readAccount, this@profiles::readWebAccount)
 }
 
 internal suspend fun TvAccount.recentSearches(): List<String> = withContext(Dispatchers.Default) {

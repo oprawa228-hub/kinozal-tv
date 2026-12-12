@@ -1,6 +1,9 @@
 package ru.oprawa.kinozal
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -207,5 +210,153 @@ class AccountSubscriptionsTest {
             }
         }
         assertEquals(listOf(nasa.channelId,beast.channelId),channels.items.map { it.id })
+    }
+
+    private fun reload(token: String) = box("reloadContinuationData",box("continuation",token))
+    private fun tvTab(name: String, key: String, image: Boolean = true): JSONObject {
+        val surface = box("tvSurfaceContentRenderer",box("continuation",reload(key)))
+        val node = box("title",name).put("content",surface)
+        if(image) node.put("thumbnail",list("thumbnails",box("url","https://yt3.ggpht.com/a=s88")))
+        return box("expandableTabRenderer",node)
+    }
+
+    private fun tvMenu(vararg channels: JSONObject): JSONObject {
+        val main = tvTab("Все каналы","all",false)
+        main.getJSONObject("expandableTabRenderer").put("endpoint",browse("FEsubscriptions"))
+        val rows = box("tvSecondaryNavSectionRenderer",list("tabs",main,*channels))
+        val unrelated = box("tvSecondaryNavSectionRenderer",list("tabs",tvTab("Чужая вкладка","unrelated")))
+        val nav = box("tvSecondaryNavRenderer",list("sections",rows,unrelated))
+        return box("contents",box("tvBrowseRenderer",box("content",nav)))
+    }
+
+    private fun continued(vararg cards: JSONObject): JSONObject {
+        val grid = box("gridRenderer",list("items",*cards))
+        return box("continuationContents",box("tvSurfaceContentContinuation",box("content",grid)))
+    }
+
+    private fun directory(tabs: SubscriptionTabs, root: JSONObject): List<Film> = runBlocking {
+        subscriptionPage(AccountFeed.CHANNELS,null,tabs) { path,body,web ->
+            assertEquals("browse",path)
+            assertFalse(web)
+            assertEquals("FEsubscriptions",body.getString("browseId"))
+            root
+        }.items
+    }
+
+    @Test fun reloadOnlyTabsAreLocalStableAndNeverLeakCommandsIntoCards() {
+        val tabs = SubscriptionTabs()
+        val secret = "opaque+reload/unrelated-to-label"
+        val entry = tvTab("Архив",secret)
+        val root = tvMenu(entry,entry,tvTab("Архив","second",false),tvTab("Архив","third",false),
+            tvTab("Сбой","not a token"),box("tabRenderer",box("title","NASA").put("endpoint",browse(nasa.channelId))))
+        val list = directory(tabs,root)
+        assertEquals(listOf("Архив","Архив","Архив","NASA"),list.map { it.title })
+        assertEquals(4,list.distinctBy { it.id }.size)
+        assertTrue(list.take(3).all { it.kind == Kind.CHANNEL && it.id.startsWith("tvtab:") && it.channelId.isEmpty() })
+        assertEquals(nasa.channelId,list.last().id)
+        assertFalse(list.toString().contains(secret))
+        assertFalse(tabs.toString().contains(secret))
+        val owner = list.first()
+        val refreshed = directory(tabs,tvMenu(tvTab("Архив","rotated"))).single()
+        assertEquals(owner.id,refreshed.id)
+        val first = runBlocking {
+            tabs.open(owner,null) { body ->
+                assertEquals(1,body.length())
+                assertEquals("rotated",body.getString("continuation"))
+                continued(video(beast),token("more"))
+            }
+        }
+        assertEquals(beast.id,first.items.single().id)
+        val second = runBlocking {
+            tabs.open(owner,first.next) { body ->
+                assertEquals("more",body.getString("continuation"))
+                continued(video(lofi))
+            }
+        }
+        assertEquals(lofi.id,second.items.single().id)
+        assertNull(second.next)
+    }
+
+    @Test fun allChannelsFollowsReloadAndNestedSurfaceContinuation() {
+        val requests = mutableListOf<String>()
+        val page = runBlocking {
+            subscriptionPage(AccountFeed.SUBSCRIPTIONS,null,SubscriptionTabs()) { _,body,web ->
+                assertFalse(web)
+                val value = body.optString("browseId").ifEmpty { body.getString("continuation") }
+                requests.add(value)
+                when(value) {
+                    "FEsubscriptions" -> tvMenu(tvTab("Автор","not-the-feed"))
+                    "all" -> continued(token("uploads"))
+                    else -> continued(video(nasa),token("next"))
+                }
+            }
+        }
+        assertEquals(listOf("FEsubscriptions","all","uploads"),requests)
+        assertEquals(nasa.id,page.items.single().id)
+        assertEquals("t/next",page.next)
+    }
+
+    @Test fun sharedTvRequestProducesIndependentVideoAndChannelLists() = runBlocking {
+        val tabs = SubscriptionTabs()
+        val response = CompletableDeferred<JSONObject>()
+        var calls = 0
+        suspend fun read(feed: AccountFeed) = subscriptionPage(feed,null,tabs) { _,body,web ->
+            assertFalse(web)
+            if(body.has("continuation")) continued(video(nasa)) else {
+                calls++
+                response.await()
+            }
+        }
+        val owners = async(start=CoroutineStart.UNDISPATCHED) { read(AccountFeed.CHANNELS) }
+        val videos = async(start=CoroutineStart.UNDISPATCHED) { read(AccountFeed.SUBSCRIPTIONS) }
+        response.complete(tvMenu(tvTab("Автор","load")))
+        assertEquals("Автор",owners.await().items.single().title)
+        assertEquals(nasa.id,videos.await().items.single().id)
+        assertEquals(1,calls)
+    }
+
+    @Test fun changingProfileForgetsCommandsAndCancelsLateDirectory() {
+        val tabs = SubscriptionTabs()
+        val root = tvMenu(tvTab("Канал","owner"))
+        val owner = directory(tabs,root).single()
+        val cancelled = runBlocking {
+            val response = CompletableDeferred<JSONObject>()
+            val late = async(start=CoroutineStart.UNDISPATCHED) {
+                subscriptionPage(AccountFeed.CHANNELS,null,tabs) { _,_,_ -> response.await() }
+            }
+            tabs.clear()
+            response.complete(root)
+            try { late.await(); false } catch (_: CancellationException) { true }
+        }
+        assertTrue(cancelled)
+        assertThrows(IOException::class.java) {
+            runBlocking { tabs.open(owner,null) { fail(); JSONObject() } }
+        }
+        assertNotEquals(owner.id,directory(tabs,root).single().id)
+        assertThrows(IOException::class.java) {
+            runBlocking { tabs.open(owner,"more") { fail(); JSONObject() } }
+        }
+    }
+
+    @Test fun directoryCanFallBackToPagedWebIfNoRealChannelTabs() {
+        val tabs = SubscriptionTabs()
+        val first = runBlocking {
+            subscriptionPage(AccountFeed.CHANNELS,null,tabs) { _,body,web ->
+                if(web) {
+                    assertEquals("FEchannels",body.getString("browseId"))
+                    grid(channel(nasa),token("second"))
+                } else tvMenu()
+            }
+        }
+        assertEquals(nasa.channelId,first.items.single().id)
+        assertEquals("w/second",first.next)
+        val last = runBlocking {
+            subscriptionPage(AccountFeed.CHANNELS,first.next,tabs) { _,body,web ->
+                assertTrue(web)
+                assertEquals("second",body.getString("continuation"))
+                grid(channel(lofi))
+            }
+        }
+        assertEquals(lofi.channelId,last.items.single().id)
     }
 }

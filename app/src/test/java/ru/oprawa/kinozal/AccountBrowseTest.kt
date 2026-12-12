@@ -393,4 +393,71 @@ class AccountBrowseTest {
         assertEquals(src,film.authorThumb)
         assertEquals("4 hours ago",film.publishedText)
     }
+
+    @Test fun tvSubscriptionsSkipSeparateHighlightsAndShortsButKeepPartialFinalRow() {
+        fun video(id: String) = tile(id,"VIDEO","Заголовок")
+        val strip = grid(video(lofi.id),video(games.id),video(google.id),video(beast.id),video(nasa.id))
+        val reel = box("shelfRenderer",box("tvhtml5ShelfRendererType","TVHTML5_SHELF_RENDERER_TYPE_SHORTS")
+            .put("content",grid(tile(lofi.id,"SHORTS","Не из основной сетки"))))
+        val main = box("shelfRenderer",box("content",grid(video(nasa.id),video(beast.id),video(google.id))))
+        val last = list("items",tile(games.id,"SHORTS","В общей сетке"))
+            .put("continuations",JSONArray().put(box("nextContinuationData",box("continuation","last-page"))))
+        val end = box("shelfRenderer",box("content",box("horizontalListRenderer",last)))
+        val rows = box("sectionListRenderer",list("contents",strip,reel,main,end))
+        val page = read(AccountFeed.SUBSCRIPTIONS,tv(rows))
+        assertEquals(listOf(nasa.id,beast.id,google.id,games.id),page.items.map { it.id })
+        assertTrue(page.items.last().short)
+        assertEquals("last-page",page.next)
+        assertEquals(lofi.id,read(AccountFeed.HOME,tv(rows)).items.first().id)
+    }
+
+    @Test fun surfaceContinuationUsesTheUploadGridNotRankedShelfCursor() {
+        val top = grid(tile(nasa.id,"VIDEO","Выбор")).also {
+            it.getJSONObject("gridRenderer").put("showMoreText",text("Самое актуальное"))
+                .put("continuations",JSONArray().put(box("nextContinuationData",box("continuation","wrong"))))
+        }
+        val picks = box("shelfRenderer",box("headerRenderer",box("shelfHeaderRenderer",box("title",text("Most relevant"))))
+            .put("content",grid(tile(games.id,"VIDEO","Популярное"))))
+        val early = box("shelfRenderer",box("content",box("horizontalListRenderer",list("items",tile(beast.id,"VIDEO","Сегодня")))))
+        val last = list("items",tile(google.id,"VIDEO","Вчера"))
+            .put("continuations",JSONArray().put(box("nextContinuationData",box("continuation","correct"))))
+        val end = box("shelfRenderer",box("content",box("horizontalListRenderer",last)))
+        val rows = box("sectionListRenderer",list("contents",top,picks,early,end))
+        val body = box("continuationContents",box("tvSurfaceContentContinuation",box("content",rows)))
+        val page = read(AccountFeed.SUBSCRIPTIONS,body,"prior")
+        assertEquals(listOf(beast.id,google.id),page.items.map { it.id })
+        assertEquals("correct",page.next)
+    }
+
+    @Test fun reloadButtonIsNotPaginationWhenTvSurfaceAlreadyContainsResults() {
+        val data = box("content",grid(tile(nasa.id,"VIDEO","Видео")))
+            .put("continuation",box("reloadContinuationData",box("continuation","refresh")))
+        val root = box("contents",box("tvSurfaceContentRenderer",data))
+        val page = read(AccountFeed.SUBSCRIPTIONS,root)
+        assertEquals(nasa.id,page.items.single().id)
+        assertNull(page.next)
+    }
+
+    @Test fun webSubscriptionContinuationIgnoresHeaderReloadAndUnwrapsCommandList() {
+        val header = list("continuationItems",tile(games.id,"VIDEO","Не видео из списка"))
+            .put("slot","RELOAD_CONTINUATION_SLOT_HEADER")
+        val command = box("commandExecutorCommand",list("commands",box("continuationCommand",box("token","more"))))
+        val more = box("continuationItemRenderer",box("continuationEndpoint",command))
+        val page = list("onResponseReceivedActions",box("reloadContinuationItemsCommand",header),
+            box("appendContinuationItemsAction",list("continuationItems",tile(lofi.id,"VIDEO","Видео"),more)))
+        val result = read(AccountFeed.SUBSCRIPTIONS,page)
+        assertEquals(lofi.id,result.items.single().id)
+        assertEquals("more",result.next)
+    }
+
+    @Test fun shortDateLabelsAreKeptOutOfTheAuthor() {
+        fun item(film: Film, date: String) = tile(film.id,"VIDEO","Запись").also {
+            val line = list("items",box("lineItemRenderer",box("text",text(date))))
+            it.getJSONObject("tileRenderer").getJSONObject("metadata").getJSONObject("tileMetadataRenderer")
+                .put("lines",JSONArray().put(box("lineRenderer",line)))
+        }
+        val videos = read(AccountFeed.SUBSCRIPTIONS,tv(grid(item(nasa,"2 ч. назад"),item(games,"5 мин. назад")))).items
+        assertEquals(listOf("2 ч. назад","5 мин. назад"),videos.map { it.publishedText })
+        assertTrue(videos.all { it.author.isEmpty() })
+    }
 }
