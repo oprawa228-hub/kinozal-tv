@@ -450,6 +450,38 @@ class AccountBrowseTest {
         assertEquals("more",result.next)
     }
 
+    @Test fun onlyRowCursorSurvivesATrailingShelfWithNoCursor() {
+        val command = box("innertubeCommand",box("continuationCommand",box("token","after")))
+        val button = box("button",box("buttonViewModel",box("onTap",command)))
+        val more = box("continuationItemRenderer",button)
+        fun row(vararg cards: JSONObject) =
+            box("shelfRenderer",box("content",box("horizontalListRenderer",list("items",*cards))))
+        val rows = box("sectionListRenderer",list("contents",row(tile(nasa.id,"VIDEO","Первое"),more),
+            row(tile(lofi.id,"VIDEO","Второе"))))
+        val page = read(AccountFeed.SUBSCRIPTIONS,tv(rows))
+        assertEquals("after",page.next)
+        assertEquals(listOf(nasa.id,lofi.id),page.items.map { it.id })
+    }
+
+    @Test fun modernProgressOverlayRestoresPositionOnlyWhileUnfinished() {
+        fun video(id: String,percent: Int) = tile(id,"VIDEO","Просмотр").also {
+            val progress = box("thumbnailOverlayProgressBarViewModel",box("percentDurationWatched",percent))
+            val image = box("thumbnailViewModel",list("overlays",progress))
+            it.getJSONObject("tileRenderer").put("lengthSeconds",600).put("contentImage",image)
+        }
+        val page = read(AccountFeed.HISTORY,tv(grid(video(nasa.id,50),video(beast.id,100))))
+        assertEquals(listOf(300_000L,0L),page.items.map { it.remotePosition })
+    }
+
+    @Test fun conflictingCardIdsAreRejectedButStaleWatchCommandsCannotReplaceTheCard() {
+        val a = tile(nasa.id,"VIDEO","Ложная запись")
+        a.getJSONObject("tileRenderer").put("videoId",lofi.id)
+        val b = tile(nasa.id,"VIDEO","Устаревшая команда")
+        b.getJSONObject("tileRenderer").put("contentId",google.id)
+        val page = read(AccountFeed.HISTORY,tv(grid(a,b,tile(beast.id,"VIDEO","Настоящая запись"))))
+        assertEquals(listOf(google.id,beast.id),page.items.map { it.id })
+    }
+
     @Test fun shortDateLabelsAreKeptOutOfTheAuthor() {
         fun item(film: Film, date: String) = tile(film.id,"VIDEO","Запись").also {
             val line = list("items",box("lineItemRenderer",box("text",text(date))))

@@ -293,7 +293,7 @@ class AccountSubscriptionsTest {
         }
         assertEquals(listOf("FEsubscriptions","all","uploads"),requests)
         assertEquals(nasa.id,page.items.single().id)
-        assertEquals("t/next",page.next)
+        assertTrue(page.next?.endsWith("/SUBSCRIPTIONS/t/next") == true)
     }
 
     @Test fun sharedTvRequestProducesIndependentVideoAndChannelLists() = runBlocking {
@@ -349,7 +349,7 @@ class AccountSubscriptionsTest {
             }
         }
         assertEquals(nasa.channelId,first.items.single().id)
-        assertEquals("w/second",first.next)
+        assertTrue(first.next?.endsWith("/CHANNELS/w/second") == true)
         val last = runBlocking {
             subscriptionPage(AccountFeed.CHANNELS,first.next,tabs) { _,body,web ->
                 assertTrue(web)
@@ -358,5 +358,57 @@ class AccountSubscriptionsTest {
             }
         }
         assertEquals(lofi.channelId,last.items.single().id)
+    }
+
+    @Test fun continuationCannotMoveAcrossSessionOrFeed() {
+        val tabs = SubscriptionTabs()
+        val key = runBlocking {
+            subscriptionPage(AccountFeed.SUBSCRIPTIONS,null,tabs) { _,_,_ -> grid(video(nasa),token("more")) }.next
+        }
+        fun rejected(feed: AccountFeed) {
+            assertThrows(IOException::class.java) {
+                runBlocking { subscriptionPage(feed,key,tabs) { _,_,_ -> fail(); JSONObject() } }
+            }
+        }
+        rejected(AccountFeed.CHANNELS)
+        tabs.clear()
+        rejected(AccountFeed.SUBSCRIPTIONS)
+    }
+
+    @Test fun commandOnlyTvTabOpensTheOfferedChannelWithoutFollowingAmbiguousTargets() {
+        val tabs = SubscriptionTabs()
+        fun row(label: String,vararg commands: JSONObject): JSONObject {
+            val executor = box("commandExecutorCommand",list("commands",*commands))
+            return box("tvTabRenderer",box("title",label).put("onSelectCommand",executor))
+        }
+        fun opaque(key: String) = box("innertubeCommand",box("continuationCommand",box("token",key)))
+        val directory = directory(tabs,tvMenu(row("Первый",opaque("one")),
+            row("Неясный",opaque("two"),opaque("three")),row("Канал",box("innertubeCommand",browse(nasa.channelId)))))
+        assertEquals(listOf("Первый","Канал"),directory.map { it.title })
+        assertEquals(nasa.channelId,directory.last().id)
+        val page = runBlocking {
+            tabs.open(directory.first(),null) { body ->
+                assertEquals("one",body.getString("continuation"))
+                continued(video(beast))
+            }
+        }
+        assertEquals(beast.id,page.items.single().id)
+    }
+
+    @Test fun channelCursorCannotMoveToAnotherTab() {
+        val tabs = SubscriptionTabs()
+        val (a,b) = directory(tabs,tvMenu(tvTab("Первый","one"),tvTab("Второй","two")))
+        val key = runBlocking { tabs.open(a,null) { continued(video(beast),token("more")) }.next }
+        assertThrows(IOException::class.java) {
+            runBlocking { tabs.open(b,key) { fail(); JSONObject() } }
+        }
+    }
+
+    @Test fun guideCombinesVisibleAndCollapsedRowsIgnoringExplicitUnsubscribes() {
+        val removed = guideEntry(beast).also { it.getJSONObject("guideEntryRenderer").put("subscribed",false) }
+        val body = list("items",guideEntry(nasa),removed)
+            .put("expandableItems",JSONArray().put(guideEntry(nasa)).put(guideEntry(lofi)))
+        val response = list("items",box("guideSubscriptionsSectionRenderer",body))
+        assertEquals(listOf(nasa.channelId,lofi.channelId),guideSubscriptions(response).map { it.id })
     }
 }

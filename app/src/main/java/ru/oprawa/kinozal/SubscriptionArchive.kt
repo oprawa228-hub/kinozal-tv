@@ -13,13 +13,15 @@ import org.schabi.newpipe.extractor.Page as UploadCursor
 internal class UploadArchive(val owner: String, val catalog: ChannelCatalog,
                              val section: ChannelSection, val next: UploadCursor?)
 
-internal fun subscriptionUploads(owner: Film, items: List<Film>, requireIdentity: Boolean = false): List<Film> =
-    items.asSequence().filter { it.kind == Kind.VIDEO && it.youtube &&
+internal fun subscriptionUploads(owner: Film, items: List<Film>, requireIdentity: Boolean = false): List<Film> {
+    if(!owner.youtube || owner.kind != Kind.CHANNEL || !Resource(Kind.CHANNEL,owner.id).valid) return emptyList()
+    return items.asSequence().filter { it.kind == Kind.VIDEO && it.youtube &&
         (it.channelId == owner.id || it.channelId.isBlank() && !requireIdentity) }
         .distinctBy { it.key }.map { film ->
             film.copy(channelId=owner.id,author=film.author.ifBlank { owner.title },
                 authorThumb=film.authorThumb.ifBlank { owner.thumb })
         }.toList()
+}
 
 @Composable
 internal fun MoreSubscriptionUploads(h: HomeState) {
@@ -42,12 +44,14 @@ internal fun MoreSubscriptionUploads(h: HomeState) {
             // The first page may be the same recent uploads already returned by Atom.
             val known = current.mapTo(hashSetOf()) { it.key }
             var skipped = 0
-            while(page.next != null && page.items.none { it.key !in known } && skipped++ < 2) {
+            var uploads = subscriptionUploads(catalog.owner,page.items)
+            while(page.next != null && uploads.none { it.key !in known } && skipped++ < 2) {
                 ensureActive()
                 page = catalog.load(section,page.next)
+                uploads = subscriptionUploads(catalog.owner,page.items)
             }
             val merged = withContext(Dispatchers.Default) {
-                chronologicalSubscriptions((current + subscriptionUploads(catalog.owner,page.items)).distinctBy { it.key })
+                chronologicalSubscriptions((current + uploads).distinctBy { it.key })
             }
             ensureActive()
             if(h.group != group || h.retry != retry || move != h.shelfMove || h.busy || h.fetched[group] !== current) return@LaunchedEffect

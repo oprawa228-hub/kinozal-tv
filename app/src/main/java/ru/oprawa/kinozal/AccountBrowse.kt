@@ -82,7 +82,16 @@ private fun JSONObject?.command(): JSONObject? =
     part("rendererContext","commandContext","onTap","innertubeCommand") ?: part("endpoint") ?:
     part("onSelect") ?: part("command")
 
-private fun JSONObject?.browseId() = part("browseEndpoint").string("browseId")
+private fun JSONObject?.browseId(): String {
+    val command = part("innertubeCommand") ?: this
+    val direct = command.part("browseEndpoint").string("browseId")
+    if (direct.isNotEmpty()) return direct
+    // TV wraps some navigations alongside non-navigation commands. Never pick an
+    // arbitrary channel if the command group targets multiple destinations.
+    return command.part("commandExecutorCommand").children("commands").take(16)
+        .map { (it.part("innertubeCommand") ?: it).part("browseEndpoint").string("browseId") }
+        .filter { it.isNotBlank() }.distinct().singleOrNull().orEmpty()
+}
 private fun String.valid(kind: Kind) = Resource(kind, this).valid
 
 private fun JSONObject?.art(): String {
@@ -184,8 +193,15 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
     if (!optBoolean("isPlayable", true) || has("unplayableText")) return null
     val command = command()
     val reel = command.part("reelWatchEndpoint")
-    val id = string("videoId").ifEmpty { string("contentId") }
-        .ifEmpty { command.part("watchEndpoint").string("videoId") }.ifEmpty { reel.string("videoId") }
+    // The card owns its identity and progress. A stale watch command can refer to
+    // a different video. In that case ignore its start time, not the history row.
+    val video = string("videoId")
+    val content = string("contentId")
+    if (video.isNotEmpty() && content.isNotEmpty() && video != content) return null
+    val id = video.ifEmpty { content }.ifEmpty {
+        sequenceOf(command.part("watchEndpoint").string("videoId"), reel.string("videoId"))
+            .filter { it.isNotEmpty() }.distinct().singleOrNull().orEmpty()
+    }
     if (!id.valid(Kind.VIDEO)) return null
     val title = title()
     if (title.isBlank()) return null
@@ -218,8 +234,10 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
         ).map(::publicDuration).firstOrNull { it > 0 } ?: 0L
     val endpoint = command.part("watchEndpoint")
     val start = endpoint?.takeIf { it.string("videoId") == id }?.opt("startTimeSeconds")?.toString()?.toLongOrNull()
-    val percent = (children("thumbnailOverlays") + header.children("thumbnailOverlays")).take(20)
-        .mapNotNull { it.part("thumbnailOverlayResumePlaybackRenderer")?.optInt("percentDurationWatched",-1) }
+    val percent = (children("thumbnailOverlays") + header.children("thumbnailOverlays") +
+        part("contentImage","thumbnailViewModel").children("overlays")).take(32)
+        .mapNotNull { (it.part("thumbnailOverlayResumePlaybackRenderer") ?: it.part("thumbnailOverlayProgressBarViewModel"))
+            ?.optInt("percentDurationWatched",-1) }
         .firstOrNull { it in 0..100 }
     val position = if (short || live || upcoming) 0L else accountResume(length,start,percent)
     val (name, authorId, avatar, published) = author()
@@ -308,11 +326,12 @@ private fun JSONObject.subscriptionSection(): JSONObject? {
 }
 
 private fun JSONObject?.continuationCommand(): String {
-    val direct = part("continuationCommand")?.opt("token") as? String
+    val command = part("innertubeCommand") ?: this
+    val direct = command.part("continuationCommand")?.opt("token") as? String
     if (direct != null && direct.validPageKey()) return direct
-    return part("commandExecutorCommand").children("commands").take(16)
-        .mapNotNull { it.part("continuationCommand")?.opt("token") as? String }
-        .firstOrNull { it.validPageKey() }.orEmpty()
+    return command.part("commandExecutorCommand").children("commands").take(16)
+        .mapNotNull { (it.part("innertubeCommand") ?: it).part("continuationCommand")?.opt("token") as? String }
+        .filter { it.validPageKey() }.distinct().singleOrNull().orEmpty()
 }
 
 // Some TV pages combine a long, unlabelled preview strip and several compact
@@ -395,6 +414,7 @@ private class SubscriptionMenu(
             // is valid only for opening this subscribed channel in the current account.
             val surface = item.part("content","tvSurfaceContentRenderer")
             val token = surface.part("continuation").pageToken(allowReload = true)
+                .ifEmpty { item.command().continuationCommand() }
             if (token.isNotEmpty()) {
                 val film = localTab(title.take(500),image,token)
                 found.putIfAbsent(film.id,film)
@@ -484,6 +504,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     private var channelContinuation = false
     private var carouselCount = 0
     private var carouselCursors = 0
+    private var hasRowCursor = false
     private var carouselNext: String? = null
     private var remaining = 24000
     private var cursor: String? = null
@@ -513,7 +534,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     private fun continuation(value: String, depth: Int) {
         if (!value.validPageKey()) return
         if (inCarousel) {
-            if (carouselNext == null) {
+            if (!hasRowCursor) {
+                hasRowCursor = true
                 carouselNext = value
                 carouselCursors++
             }
@@ -586,9 +608,19 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     // TV playlists put the decorative summary on the left and the actual queue on the right.
                     node.part("rightColumn")?.let { scan(it, depth + 1, shorts, channelList) }
                 }
+                "twoColumnSearchResultsRenderer", "tvSearchRenderer", "tvSearchResultsRenderer" -> {
+                    // Search responses reuse the home card types. Ignore secondary
+                    // columns, refinements, suggestions and unrelated watch links.
+                    if (feed == AccountFeed.HOME) {
+                        val primary = node.part("primaryContents") ?: node.part("results") ?: node.part("contents")
+                        primary?.let { scan(it, depth + 1, shorts, channelList) }
+                    }
+                }
                 in tabHosts -> scanTabs(node,depth,shorts,channelList)
                 "continuationItemRenderer" -> {
                     val endpoint = node.part("continuationEndpoint") ?: node.part("button","buttonRenderer","command")
+                        ?: node.part("button","buttonViewModel","onTap","innertubeCommand")
+                        ?: node.part("button","buttonViewModel","rendererContext","commandContext","onTap","innertubeCommand")
                     if (feed != AccountFeed.CHANNELS || channelList)
                         continuation(endpoint.continuationCommand(), depth)
                 }
@@ -657,9 +689,10 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                             "SHORTS" in node.string("tvhtml5ShelfRendererType"))
                     // A shelf can have its own carousel continuation. Prefer the outer page cursor.
                     val outerCarousel = inCarousel
+                    val outerHasCursor = hasRowCursor
                     if (horizontal) {
                         inCarousel = true
-                        if (feed == AccountFeed.SUBSCRIPTIONS) carouselNext = null
+                        hasRowCursor = false
                         if (trusted) carouselCount++
                     }
                     val surface = key == "tvSurfaceContentRenderer" || key == "tvSurfaceContentContinuation"
@@ -689,6 +722,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                         continuation(node.part("continuation").pageToken(allowReload = true),depth)
                     }
                     inCarousel = outerCarousel
+                    if (horizontal) hasRowCursor = outerHasCursor
                 }
             }
         }

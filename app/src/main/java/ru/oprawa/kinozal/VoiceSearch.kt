@@ -7,8 +7,11 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.LocalActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 // Activity results are routed by launch ID, not by whatever search happens to be open.
@@ -17,6 +20,21 @@ import java.util.UUID
 internal class VoiceRequest {
     val key = "voice-" + UUID.randomUUID()
     var launched = false
+    private var left = false
+    var awaitingCallback by mutableStateOf(false)
+        private set
+
+    fun lifecycle(event: Lifecycle.Event) {
+        if (!launched) return
+        when (event) {
+            Lifecycle.Event.ON_PAUSE -> {
+                left = true
+                awaitingCallback = false
+            }
+            Lifecycle.Event.ON_RESUME -> awaitingCallback = left
+            else -> Unit
+        }
+    }
 }
 
 internal class VoiceInput {
@@ -53,19 +71,41 @@ internal class VoiceInput {
     }
 }
 
+// Standard recognizers return ArrayList<String>. Some TV providers use a
+// single string or a string array in the same slot. Never stringify other extras.
+internal fun speechPhrases(results: Any?): List<String>? = when (results) {
+    is String -> listOf(results)
+    is Array<*> -> results.filterIsInstance<String>()
+    is List<*> -> results.filterIsInstance<String>()
+    else -> null
+}
+
+@Suppress("DEPRECATION")
+private fun Intent.speechPhrases() = try {
+    speechPhrases(extras?.get(RecognizerIntent.EXTRA_RESULTS))
+} catch (_: RuntimeException) { null }
+
 @Composable
 internal fun VoiceLauncher(input: VoiceInput, pinMode: Boolean, onResult: (Recognition) -> Unit) {
     val request = input.pending ?: return
     val host = LocalActivity.current as MainActivity
     val deliver by rememberUpdatedState(onResult)
+    // Do not limit dictation length. Only watch a host that has actually
+    // returned from the external UI without an ActivityResult callback.
+    LaunchedEffect(request, request.awaitingCallback) {
+        if (!request.awaitingCallback) return@LaunchedEffect
+        delay(1500)
+        if (request.awaitingCallback && input.finish(request, clockMs()))
+            deliver(Recognition(notice = "Нет ответа от микрофона. Нажмите OK для ввода текста"))
+    }
     DisposableEffect(host, request) {
+        val observer = LifecycleEventObserver { _, event -> request.lifecycle(event) }
+        host.lifecycle.addObserver(observer)
         val launcher = host.activityResultRegistry.register(
             request.key, ActivityResultContracts.StartActivityForResult()
         ) { result ->
             if (input.finish(request, clockMs())) {
-                val phrases = if (result.resultCode != Activity.RESULT_OK) null else try {
-                    result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.filterIsInstance<String>()
-                } catch (_: RuntimeException) { null }
+                val phrases = if (result.resultCode == Activity.RESULT_OK) result.data?.speechPhrases() else null
                 deliver(voiceResult(result.resultCode, phrases))
             }
         }
@@ -80,14 +120,17 @@ internal fun VoiceLauncher(input: VoiceInput, pinMode: Boolean, onResult: (Recog
                 launcher.launch(intent)
             } catch (error: RuntimeException) {
                 val notice = when (error) {
-                    is SecurityException -> "Нет доступа к голосовому вводу. Выберите поле справа"
-                    is ActivityNotFoundException -> "Голосовой ввод недоступен. Выберите поле справа"
-                    else -> "Не удалось открыть голосовой ввод. Выберите поле справа"
+                    is SecurityException -> "Нет доступа к микрофону. Нажмите OK для ввода текста"
+                    is ActivityNotFoundException -> "Голосовой ввод недоступен. Нажмите OK для ввода текста"
+                    else -> "Не удалось открыть голосовой ввод. Нажмите OK для ввода текста"
                 }
                 if (input.finish(request, clockMs())) deliver(Recognition(notice = notice))
             }
         }
-        onDispose { launcher.unregister() }
+        onDispose {
+            host.lifecycle.removeObserver(observer)
+            launcher.unregister()
+        }
     }
 }
 

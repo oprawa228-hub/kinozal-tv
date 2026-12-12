@@ -12,7 +12,7 @@ class AccountSearchTest {
         assertTrue(accountSearchAllowed("NASA",true))
         assertFalse(accountSearchAllowed("NASA",false))
         for(query in listOf(" ", "@NASA", "https://example.org", "youtu.be/"+beast.id,
-            beast.id, "x".repeat(513),"one\nline")) assertFalse(accountSearchAllowed(query,true))
+            beast.id,"  @NASA  ","  ${beast.id}  ", "x".repeat(513),"one\nline")) assertFalse(accountSearchAllowed(query,true))
     }
 
     @Test fun tvSearchReadsLockupCardsAndDoesNotInterpretClustersOrPromosAsResults() = runBlocking {
@@ -25,6 +25,14 @@ class AccountSearchTest {
         val film = parseSearchResponse(response).single()
         assertEquals(beast.id,film.id)
         assertEquals("Проверка",film.title)
+    }
+
+    @Test fun twoColumnSearchUsesOnlyPrimaryResults() = runBlocking {
+        val response = JSONObject("""{"contents":{"twoColumnSearchResultsRenderer":{
+          "primaryContents":{"gridRenderer":{"items":[{"videoRenderer":{"videoId":"${nasa.id}","title":"Результат"}}]}},
+          "secondaryContents":{"videoRenderer":{"videoId":"${lofi.id}","title":"Подсказка"}}
+        }}}""")
+        assertEquals(listOf(nasa.id),parseSearchResponse(response).map { it.id })
     }
 
     @Test fun signedSearchUsesTheActualResponseAndDoesNotRepeatTheQuery() = runBlocking {

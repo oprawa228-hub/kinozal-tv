@@ -92,7 +92,9 @@ internal suspend fun collectSubscriptions(
         completed++
         if (posts != null) {
             success = true
-            recent.add(posts, index)
+            // A channel response may also contain recommendations. The feed itself
+            // is authoritative only when a video has no explicit, different owner.
+            recent.add(posts.filter { it.youtube && (it.channelId.isBlank() || it.channelId == page[index].id) }, index)
         }
         val finished = completed == page.size
         val firstScreen = displayedRevision < 0 && recent.size >= 4

@@ -1,5 +1,6 @@
 package ru.oprawa.kinozal
 
+import android.content.res.Configuration
 import android.view.KeyEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
@@ -50,7 +52,8 @@ private val soft = Color(0xFFB7BBC0)
 internal fun SearchView(
     state: SearchState, library: Library, pinMode: Boolean, editing: Boolean,
     notice: String?, recent: List<String>, saving: Boolean, hasHistory: Boolean,
-    change: (String) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit, channelName: String? = null,
+    change: (TextFieldValue) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit,
+    keyboardUnavailable: () -> Unit, channelName: String? = null,
     accountSearches: Boolean = false, loadingSearches: Boolean = false, sessionCount: Int = 0
 ) {
     val focus = state.focus
@@ -75,7 +78,7 @@ internal fun SearchView(
             ) {
                 Icon(Icons.Default.Search, null, Modifier.size(22.dp), tint = if (active) ink else soft)
                 val hint = if(channelName != null) "Поиск в последних публикациях" else if (pinMode) "Название канала" else "Видео, канал, плейлист или ссылка YouTube"
-                if (editing) Editor(state.text, hint, change, commit, dismiss)
+                if (editing) Editor(state.text, state.selection, hint, change, commit, dismiss, keyboardUnavailable)
                 else Text(state.text.ifEmpty { hint }, color = when {
                     active -> ink
                     state.text.isEmpty() -> soft
@@ -122,15 +125,24 @@ private fun Microphone(active: Boolean) {
     }
 }
 
+internal fun missingTvKeyboard(opened: Boolean, visible: Boolean, typed: Boolean, hardware: Boolean) =
+    !opened && !visible && !typed && !hardware
+
 // The TV IME can briefly report the previous window's visibility when focus changes.
 // Only a settled opening arms Back. Once armed, never request the keyboard again.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TvInputSession(requester: FocusRequester, onClose: () -> Unit) {
+private fun TvInputSession(requester: FocusRequester, typed: Boolean, onClose: () -> Unit,
+                           onUnavailable: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val config = LocalConfiguration.current
+    val hardware = config.keyboard == Configuration.KEYBOARD_QWERTY &&
+        config.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
     val visible = WindowInsets.isImeVisible
     val latestVisibility by rememberUpdatedState(visible)
+    val hasInput by rememberUpdatedState(typed)
     val dismiss by rememberUpdatedState(onClose)
+    val unavailable by rememberUpdatedState(onUnavailable)
     var opened by remember { mutableStateOf(false) }
     LaunchedEffect(requester) {
         requester.requestFocus()
@@ -138,6 +150,8 @@ internal fun TvInputSession(requester: FocusRequester, onClose: () -> Unit) {
         if (!latestVisibility) keyboard?.show()
         kotlinx.coroutines.delay(430)
         if (!opened && !latestVisibility) keyboard?.show()
+        kotlinx.coroutines.delay(2000)
+        if (missingTvKeyboard(opened, latestVisibility, hasInput, hardware)) unavailable()
     }
     LaunchedEffect(visible) {
         if (visible) {
@@ -149,17 +163,19 @@ internal fun TvInputSession(requester: FocusRequester, onClose: () -> Unit) {
 
 @Composable
 private fun Editor(
-    initial: String, hint: String, change: (String) -> Unit, commit: (String) -> Unit, dismiss: () -> Unit
+    initial: String, selection: TextRange, hint: String, change: (TextFieldValue) -> Unit,
+    commit: (String) -> Unit, dismiss: () -> Unit, unavailable: () -> Unit
 ) {
-    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
+    var value by remember { mutableStateOf(TextFieldValue(initial, selection)) }
+    var typed by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
-    TvInputSession(requester, dismiss)
+    TvInputSession(requester, typed, dismiss, unavailable)
     BasicTextField(
         value = value,
         onValueChange = {
-            val changed = value.text != it.text
+            if (value.text != it.text) typed = true
             value = it
-            if (changed) change(it.text)
+            change(it)
         },
         modifier = Modifier.fillMaxWidth().focusRequester(requester).onPreviewKeyEvent {
             val event = it.nativeKeyEvent

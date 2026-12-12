@@ -37,15 +37,25 @@ internal fun HistoryPermission(reply: (Boolean) -> Unit) {
     }
 }
 
+private enum class AccountOption(val title: String) {
+    HISTORY("История просмотров"), SEARCH("Поиск с аккаунтом"), CHECK("Проверить синхронизацию"),
+    CLEAR("Очистить запросы сеанса"), SWITCH(""), QR("Сменить аккаунт по QR-коду"), LOGOUT("Отключить YouTube")
+}
+private data class AccountRow(val option: AccountOption, val target: AccountProfile? = null)
+
 @Composable
 internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
     val profiles = h.profiles
     val current = profiles.singleOrNull { it.selected }?.identity ?: h.identity
     val scope = rememberCoroutineScope()
-    var cursor by remember(profiles) { mutableIntStateOf(0) }
+    var selected by remember { mutableStateOf(AccountRow(AccountOption.HISTORY)) }
     var mode by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<Job?>(null) }
-    val busy = pending?.isActive == true
+    val busy = pending != null
+    if(mode == 3) {
+        AccountSync(current, tv, h.lib.searchSession.lastConfirmedQuery()) { mode = 0 }
+        return
+    }
     var failed by remember { mutableStateOf(false) }
     if(mode != 0) {
         AccountScreen(mode == 2,tv::login,tv::logout,current) { mode = 0 }
@@ -56,9 +66,20 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
     LaunchedEffect(tv,enabled) { if(enabled) tv.verifyHistory() }
     val choices = profiles.filterNot { it.selected }
     val search = h.lib.flag("youtubeSearch",false)
-    val last = choices.size + 3
-    val focus = cursor.coerceIn(0,last)
-    val target = choices.getOrNull(focus-2)
+    // Keep OK on the same action if the list of channels arrives while navigating.
+    val actions = buildList {
+        add(AccountRow(AccountOption.HISTORY))
+        add(AccountRow(AccountOption.SEARCH))
+        add(AccountRow(AccountOption.CHECK))
+        if(h.lib.searchSession.phrases.isNotEmpty()) add(AccountRow(AccountOption.CLEAR))
+        choices.forEach { add(AccountRow(AccountOption.SWITCH,it)) }
+        add(AccountRow(AccountOption.QR))
+        add(AccountRow(AccountOption.LOGOUT))
+    }
+    val last = actions.lastIndex
+    val focus = actions.indexOf(selected).coerceAtLeast(0)
+    val option = actions[focus].option
+    val target = actions[focus].target
     RemoteHandler { key ->
         if(busy && key == Remote.BACK) {
             pending?.cancel()
@@ -67,14 +88,20 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
             Remote.BACK,Remote.LEFT -> back()
             Remote.UP,Remote.DOWN -> {
                 failed = false
-                cursor = (focus + if(key == Remote.UP) -1 else 1).coerceIn(0,last)
+                selected = actions[(focus + if(key == Remote.UP) -1 else 1).coerceIn(0,last)]
             }
             Remote.OK -> when {
-                focus == 0 -> {
+                option == AccountOption.HISTORY -> {
                     h.lib.set("youtubeHistory",!enabled)
                     if(enabled) tv.resetHistory()
                 }
-                focus == 1 -> h.lib.set("youtubeSearch",!search)
+                option == AccountOption.SEARCH -> h.lib.set("youtubeSearch",!search)
+                option == AccountOption.CHECK -> mode = 3
+                option == AccountOption.CLEAR -> {
+                    h.lib.searchSession.clear()
+                    h.search = SearchState()
+                    selected = AccountRow(AccountOption.CHECK)
+                }
                 target != null -> {
                     failed = false
                     pending = scope.launch {
@@ -85,8 +112,8 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                         finally { pending = null }
                     }
                 }
-                focus == last-1 -> mode = 1
-                focus == last -> mode = 2
+                option == AccountOption.QR -> mode = 1
+                option == AccountOption.LOGOUT -> mode = 2
             }
             else -> Unit
         }
@@ -98,20 +125,13 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
             Spacer(Modifier.height(7.dp))
             val first = (focus-4).coerceIn(0,(last-5).coerceAtLeast(0))
             for(i in first..minOf(first+5,last)) {
-                val channel = choices.getOrNull(i-2)?.identity
+                val channel = actions[i].target?.identity
                 val lit = i == focus
                 Row(Modifier.fillMaxWidth().height(51.dp).highlight(lit)
                     .background(if(lit) White else Panel,Corner).padding(horizontal=15.dp),
                     verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                     if(channel != null) Avatar(channel.portrait(),29)
-                    val title = when(i) {
-                        0 -> "История просмотров"
-                        1 -> "Поиск с аккаунтом"
-                        last-1 -> "Сменить аккаунт по QR-коду"
-                        last -> "Отключить YouTube"
-                        else -> checkNotNull(channel).name
-                    }
-                    Label(title,16,if(lit) Base else White,lit,modifier=Modifier.weight(1f))
+                    Label(channel?.name ?: actions[i].option.title,16,if(lit) Base else White,lit,modifier=Modifier.weight(1f))
                     if(i<2) {
                         val on = if(i==0) enabled else search
                         SettingSwitch(on,lit)
@@ -130,12 +150,14 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
             val note = when {
                 busy -> "Проверяем выбранный канал…"
                 failed -> "YouTube не подтвердил смену. Сохранён прежний канал. Можно войти заново по QR-коду."
-                focus == 0 && enabled -> status.label
-                focus == 0 -> "OprawaTube не отправляет просмотры и позиции в YouTube. Нажмите ОК, чтобы включить."
-                focus == 1 && search -> "Подтверждённые запросы идут в YouTube от этого канала. Их сохранение зависит от настроек YouTube."
-                focus == 1 -> "Нажмите ОК, чтобы искать от имени канала. YouTube может сохранить отправленные фразы в истории поиска."
+                option == AccountOption.HISTORY && enabled -> status.label
+                option == AccountOption.HISTORY -> "OprawaTube не отправляет просмотры и позиции в YouTube. Нажмите ОК, чтобы включить."
+                option == AccountOption.SEARCH && search -> "Подтверждённые запросы идут в YouTube от этого канала. Их сохранение зависит от настроек YouTube."
+                option == AccountOption.SEARCH -> "Нажмите ОК, чтобы искать от имени канала. YouTube может сохранить отправленные фразы в истории поиска."
+                option == AccountOption.CHECK -> "Проверить доступ к подпискам, библиотеке и истории на YouTube. Данные в аккаунте не изменятся."
+                option == AccountOption.CLEAR -> "Очистить поле поиска и фразы этого сеанса на ТВ. История на YouTube сохранится."
                 target != null -> "Нажмите ОК, чтобы открыть подписки, историю и рекомендации этого канала."
-                focus == last -> "Для повторного подключения потребуется подтверждение с телефона."
+                option == AccountOption.LOGOUT -> "Для повторного подключения потребуется подтверждение с телефона."
                 else -> "Выберите нужный канал на телефоне, если Google предложит выбор. Текущий вход сохранится до подтверждения."
             }
             Label(note,16,Muted,lines=5)

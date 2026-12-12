@@ -16,27 +16,34 @@ internal fun shortPanelTimeout(mode: ShortPanelMode, regularSeconds: Int): Long 
 }
 
 @Composable
-internal fun BoxScope.ShortActions(session: NativeSession, h: HomeState) {
-    var refresh by remember(session) { mutableIntStateOf(0) }
+internal fun BoxScope.PlayerAccountActions(session: NativeSession, h: HomeState) {
+    val revision by LocalTvAccount.current.version.collectAsState()
+    var verified by remember(session,revision) { mutableStateOf<AccountAction?>(null) }
     var requested by remember(session) { mutableStateOf(false) }
     if(session.panel == NativePanel.BAR && h.connected) SideEffect { requested = true }
     if(requested) {
-        val action = accountAction(session.film,refresh)
+        val source = LocalPlayerRatings.current
+        val action = verified ?: if (session.film.short || source == null) accountAction(session.film)
+            else source.rating(session.film.id,revision)
         LaunchedEffect(session,action) {
-            session.updateLike(action?.takeIf { it == AccountAction.LIKE || it == AccountAction.REMOVE_LIKE })
+            session.updateLike(action?.takeIf { it.rating })
         }
     }
     val confirm = session.confirmLike
     if(confirm != null) {
-        ConfirmYouTubeAction(h,session.film,confirm) { submitted ->
+        ConfirmYouTubeAction(h,session.film,confirm,onConfirmed = { verified = it }) { submitted ->
             session.confirmLike = null
             if(submitted) {
                 session.reactionFeedback(h.message)
                 h.message = ""
-                refresh++
             }
         }
     }
+}
+
+@Composable
+internal fun BoxScope.ShortActions(session: NativeSession, h: HomeState) {
+    PlayerAccountActions(session,h)
     var firstHint by remember(session) { mutableStateOf(!h.lib.flag("shortIntroSeen",false)) }
     if(firstHint && session.panel != NativePanel.HIDDEN) SideEffect { firstHint = false }
     if(firstHint && session.panel == NativePanel.HIDDEN && !session.settingsOpen && session.error == null) {

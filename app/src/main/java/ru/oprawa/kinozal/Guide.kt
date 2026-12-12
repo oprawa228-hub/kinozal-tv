@@ -37,6 +37,7 @@ internal fun Playing(film: Film, home: HomeState, library: Library, guide: Boole
         }
         if(!guide && related.index == 0) PrefetchCards(home,related.shelf.items,0,0,ACROSS)
     }
+    CompositionLocalProvider(LocalPlayerRatings provides related.ratings) {
     Box(Modifier.fillMaxSize().background(Base)) {
         Box(Modifier.fillMaxSize()) {
             if(film.youtube) {
@@ -76,6 +77,7 @@ internal fun Playing(film: Film, home: HomeState, library: Library, guide: Boole
         }
         if(guide) Guide(home,film,related,{ show(false) },play)
     }
+    }
 }
 
 private const val ACROSS = 4
@@ -93,6 +95,7 @@ internal fun forPlayback(current: Film, suggestions: List<Film>): List<Film> =
         .distinctBy { it.key }
 
 private class RelatedState {
+    val ratings = PlayerRatings()
     var shelf by mutableStateOf(RelatedShelf())
     var index by mutableIntStateOf(0)
     var started by mutableStateOf(false)
@@ -103,7 +106,8 @@ private class RelatedState {
         val before = shelf
         val page = withTimeoutOrNull(12000) {
             withContext(Dispatchers.Default) {
-                watchSuggestions(playing,before.cursor,::publicNext,if(h.connected) tv::watchNext else null)
+                watchSuggestions(playing,before.cursor,::publicNext,
+                    if(h.connected) ratings.accountReader(tv,playing.id) else null)
             }
         } ?: throw IOException()
         kotlinx.coroutines.currentCoroutineContext().ensureActive()

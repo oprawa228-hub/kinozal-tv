@@ -90,13 +90,25 @@ internal class SubscriptionTabs {
     suspend fun open(owner: Film, next: String?, send: suspend (JSONObject) -> JSONObject): AccountPage {
         require(owner.kind == Kind.CHANNEL && owner.id.startsWith("tvtab:"))
         val (scope,initial) = synchronized(this) { session to (tokens[owner.id] ?: throw IOException()) }
-        return firstAvailable(next ?: initial) { cursor ->
+        return firstAvailable(next.forScope(scope,owner.id) ?: initial) { cursor ->
             ensureCurrent(scope)
             val page = accountBrowse(AccountFeed.SUBSCRIPTIONS,cursor,send)
             ensureCurrent(scope)
             page
-        }
+        }.boundTo(scope,owner.id)
     }
+}
+
+// A cursor can only be reused by its original account and list, even after a profile
+// switch or when a delayed "load more" callback outlives the selected channel.
+private fun AccountPage.boundTo(scope: UUID, topic: String) =
+    copy(next = next?.let { "$scope/$topic/$it" })
+
+private fun String?.forScope(scope: UUID, topic: String): String? {
+    if(this == null) return null
+    val prefix = "$scope/$topic/"
+    if(!startsWith(prefix) || length == prefix.length) throw IOException("Обновите список подписок")
+    return substring(prefix.length)
 }
 
 private suspend fun firstAvailable(start: String?, load: suspend (String?) -> AccountPage): AccountPage {
@@ -140,12 +152,13 @@ internal suspend fun subscriptionPage(
     fun checkSession() {
         if(tabs != null && generation != null) tabs.ensureCurrent(generation)
     }
-    val page = loadSubscriptions(feed,next,tabs) { path,body,web ->
+    val cursor = if(generation != null) next.forScope(generation,feed.name) else next
+    val page = loadSubscriptions(feed,cursor,tabs) { path,body,web ->
         checkSession()
         try { send(path,body,web) } finally { checkSession() }
     }
     checkSession()
-    return page
+    return if(generation != null) page.boundTo(generation,feed.name) else page
 }
 
 private suspend fun loadSubscriptions(
@@ -211,17 +224,20 @@ internal fun guideSubscriptions(root: JSONObject): List<Film> {
             ?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut")==true) return emptyList()
     fun readList(section: JSONObject, depth: Int) {
         if(depth > 2) return
-        val entries = section.optJSONArray("items") ?: section.optJSONArray("expandableItems") ?: return
-        for(i in 0 until minOf(entries.length(),2000)) {
+        val groups = listOfNotNull(section.optJSONArray("items"),section.optJSONArray("expandableItems"))
+        for(entries in groups) for(i in 0 until minOf(entries.length(),2000)) {
+            if(result.size >= 2000) return
             val entry = entries.optJSONObject(i) ?: continue
             entry.optJSONObject("guideCollapsibleEntryRenderer")?.let { readList(it,depth+1) }
             entry.optJSONObject("guideCollapsibleSectionEntryRenderer")?.let { readList(it,depth+1) }
             val row = entry.optJSONObject("guideEntryRenderer") ?: continue
-            val id = row.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")
+            if(row.opt("subscribed") == false || row.opt("isSubscribed") == false) continue
+            val link = row.optJSONObject("navigationEndpoint") ?: row.optJSONObject("endpoint")
+            val id = link?.optJSONObject("browseEndpoint")?.optString("browseId")
                 ?: continue
             if(!Resource(Kind.CHANNEL,id).valid) continue
             val title = row.optJSONObject("formattedTitle") ?: row.optJSONObject("title")
-            val name = (row.opt("formattedTitle") as? String).orEmpty().ifBlank {
+            val name = (row.opt("formattedTitle") as? String ?: row.opt("title") as? String).orEmpty().ifBlank {
                 title?.optString("simpleText").orEmpty().ifBlank {
                     title?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty()
                 }

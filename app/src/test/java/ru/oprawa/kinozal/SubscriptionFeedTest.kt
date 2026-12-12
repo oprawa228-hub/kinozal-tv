@@ -79,6 +79,20 @@ class SubscriptionFeedTest {
         assertEquals(listOf(post(4, 42)) + quick, snapshots.last())
     }
 
+    @Test fun channelResultsExcludeForeignSuggestionsAndDoNotInventMissingOwners() = runBlocking {
+        val selected = owner(0)
+        val local = post(2).copy(channelId=selected.id)
+        val unknown = post(1)
+        val unrelated = post(3).copy(channelId=owner(1).id)
+        val results = listOf(unknown,local,unrelated)
+        var feed = emptyList<Film>()
+        assertTrue(collectSubscriptions(listOf(selected),access,{ _,_ -> results }) { feed = it })
+        assertEquals(listOf(local,unknown),feed)
+        assertTrue(subscriptionUploads(selected.copy(id="tvtab:opaque"),results).isEmpty())
+        assertTrue(subscriptionUploads(unknown,results).isEmpty())
+        assertEquals(listOf(local.id),subscriptionUploads(selected,results,requireIdentity=true).map { it.id })
+    }
+
     @Test fun oneSelectedChannelProducesAResultEvenIfItsFeedIsEmpty() = runBlocking {
         var calls = 0
         assertTrue(collectSubscriptions(listOf(owner(1)), access, { _, _ -> emptyList() }) {

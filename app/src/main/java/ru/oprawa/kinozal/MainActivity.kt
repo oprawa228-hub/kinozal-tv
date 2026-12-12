@@ -45,11 +45,6 @@ class MainActivity : ComponentActivity() {
         if (seekHold.repeating) window.decorView.removeCallbacks(seekPulse)
         seekHold.cancel()
     }
-    override fun onResume() {
-        super.onResume()
-        onForeground()
-    }
-    var onForeground: () -> Unit = {}
     var shortSpeed: ((Boolean) -> Unit)? = null
     private var rightTarget: ((Boolean) -> Unit)? = null
     private var accelerating = false
@@ -168,7 +163,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) { stopSeeking(); releaseRight(false) }
+        if (!hasFocus) {
+            stopSeeking()
+            releaseRight(false)
+            centerDown = false
+            held = false
+        }
     }
 
     private fun handleRemote(event: KeyEvent): Boolean {

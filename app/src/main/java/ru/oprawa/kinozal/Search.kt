@@ -58,15 +58,14 @@ fun Search(
         host.webKeys = false
     }
 
-    fun submit(input: String, accountSearch: Boolean = false) {
+    fun submit(input: String, accountSearch: Boolean = false, dictated: Boolean = false) {
         closeEditor()
-        state.submit(input, session, accountSearch)
+        state.submit(input, session, accountSearch, dictated)
         if (prefs != null) store(rememberQuery(history, input, saving))
     }
 
     VoiceLauncher(state.voice, pinMode) { result ->
-        state.notice = result.notice
-        result.query?.let { submit(it) }
+        state.recognition(result) { submit(it, dictated = true) }
     }
 
     LaunchedEffect(Unit) {
@@ -95,17 +94,20 @@ fun Search(
         if (request.delayed && !request.started) delay(140)
         ChannelDirectory.prepare(host.resources)
         ensureActive()
+        if (state.pending !== request) return@LaunchedEffect
         val result = request.once(keeper.viewModelScope) {
             // A replayed private phrase must not reach a third-party index, even on retry.
             val useAccount = account != null && library.flag("youtubeSearch",false) &&
                 accountSearchAllowed(request.query,!request.delayed)
             val access = if (request.fromAccount || useAccount) ProviderAccess(wiki = false) else library.access
             var fallback: String? = null
+            var personal = useAccount
             val matches = try {
                 if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
                 else withContext(Dispatchers.IO) {
                     suspend fun regular() = Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
                     if(useAccount) searchWithAccount(request.query, account::search, ::regular) {
+                        personal = false
                         fallback = "Поиск с аккаунтом недоступен. Показаны общие результаты YouTube."
                     } else regular()
                 }
@@ -114,10 +116,10 @@ fun Search(
             } catch (_: Exception) {
                 null
             }
-            SearchResponse(matches, fallback)
+            SearchResponse(matches, fallback, personal && !matches.isNullOrEmpty())
         }
-        if (request === state.pending && result.notice != null && state.notice == null) state.notice = result.notice
-        state.complete(request, pinMode, result.matches)
+        if (request === state.pending && result.personal) accountQueries = null
+        state.receive(request, pinMode, result, session)
     }
 
     val recent = when {
@@ -210,8 +212,14 @@ fun Search(
 
     SearchView(
         state, library, pinMode, editing, state.notice, recent, saving, history.isNotEmpty(),
-        change = { state.change(it, confirmed = false) },
+        change = { if (editing) state.edit(it) },
         commit = { if (editing) submit(it) },
+        keyboardUnavailable = {
+            if (editing) {
+                closeEditor()
+                state.notice = "Клавиатура не открылась. Повторите ввод или выберите микрофон"
+            }
+        },
         dismiss = ::closeEditor, channelName = channelName,
         accountSearches = account != null, loadingSearches = account != null && accountQueries == null,
         sessionCount = session?.phrases?.size ?: 0

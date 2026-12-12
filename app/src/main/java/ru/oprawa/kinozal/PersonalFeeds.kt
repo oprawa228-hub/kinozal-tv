@@ -97,7 +97,8 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
         val channels = linkedMapOf<String,Film>()
         try {
             do {
-                val result = tv.fetch(AccountFeed.CHANNELS,token)
+                val result = withTimeoutOrNull(25_000L) { tv.fetch(AccountFeed.CHANNELS,token) }
+                    ?: throw java.io.IOException()
                 ensureActive()
                 result.items.filter { it.kind == Kind.CHANNEL }.forEach { channels[it.id] = it }
                 // During refresh, keep the selected channel reachable until its own page arrives.

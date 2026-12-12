@@ -22,6 +22,40 @@ class AccountDetailsTest {
         JSONObject().put("suggestion", JSONObject().put("simpleText", text)))
     private fun page(vararg rows: JSONObject) = JSONObject().put("contents", JSONArray(rows.toList()))
 
+    @Test fun historyAcceptsOnlyMarkedModernCommandsAndIgnoresErrors() {
+        val entry = JSONObject("""{"searchSuggestionViewModel":{"fromHistory":true,
+            "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
+              "searchEndpoint":{"query":"Северное сияние"}}}}}}}""")
+        val other = JSONObject("""{"searchSuggestionViewModel":{"searchQuery":"Подсказка"}}""")
+        val denied = JSONObject("""{"searchHistoryItemViewModel":{"isHistory":false,"query":"Нет"}}""")
+        val response = page(entry,other,denied)
+        assertEquals(listOf("Северное сияние"),parseAccountSearches(response))
+        assertTrue(parseAccountSearches(response.put("error",JSONObject())).isEmpty())
+    }
+
+    @Test fun webSearchHistoryRequiresTheSameProfileAndOnlyChecksOnce() = runBlocking {
+        var verified = 0
+        val empty = channelSearches({ 1L },{ _,_ -> JSONObject() },{ _,_ -> error("Другой канал") }) { false }
+        assertTrue(empty.isEmpty())
+        val queries = channelSearches({ 1L },{ _,_ -> JSONObject() },{ _,body ->
+            if(body.has("params")) page(history("Недавнее"))
+            else page(JSONObject("""{"expandableTabRenderer":{"title":"История поиска",
+                "onSelectCommand":{"innertubeCommand":{"browseEndpoint":{"browseId":"FEhistory","params":"q"}}}}}"""))
+        }) { verified++; true }
+        assertEquals(listOf("Недавнее"),queries)
+        assertEquals(1,verified)
+    }
+
+    @Test fun latePersonalSearchHistoryIsDroppedWhenProfileChanges() {
+        var version = 0L
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                channelSearches({ version },{ _,_ -> version++; page(history("Другой канал")) },
+                    { _,_ -> error("Unexpected request") }) { error("Unexpected check") }
+            }
+        }
+    }
+
     private val pageId = "1" + "2".repeat(20)
     private fun channel(handle: String, id: String? = null, active: Boolean = false): JSONObject {
         val tokens = JSONArray().put(JSONObject("""{"accountStateToken":{"hasChannel":true}}"""))

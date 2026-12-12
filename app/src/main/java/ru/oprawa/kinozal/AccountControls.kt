@@ -15,13 +15,19 @@ internal val AccountAction.resourcePath get() = when(this) {
     AccountAction.UNSUBSCRIBE -> "subscription/unsubscribe"
     AccountAction.LIKE -> "like/like"
     AccountAction.REMOVE_LIKE -> "like/removelike"
+    AccountAction.ADD_LATER, AccountAction.REMOVE_LATER -> "browse/edit_playlist"
 }
+
+internal val AccountAction.later get() = this == AccountAction.ADD_LATER || this == AccountAction.REMOVE_LATER
+internal val AccountAction.rating get() = this == AccountAction.LIKE || this == AccountAction.REMOVE_LIKE
 
 internal val AccountAction.label get() = when(this) {
     AccountAction.SUBSCRIBE -> "Подписаться"
     AccountAction.UNSUBSCRIBE -> "Отписаться"
     AccountAction.LIKE -> "Нравится"
     AccountAction.REMOVE_LIKE -> "Убрать отметку «Нравится»"
+    AccountAction.ADD_LATER -> "Смотреть позже"
+    AccountAction.REMOVE_LATER -> "Убрать из «Смотреть позже»"
 }
 
 private val AccountAction.reverse get() = when(this) {
@@ -29,6 +35,8 @@ private val AccountAction.reverse get() = when(this) {
     AccountAction.UNSUBSCRIBE -> AccountAction.SUBSCRIBE
     AccountAction.LIKE -> AccountAction.REMOVE_LIKE
     AccountAction.REMOVE_LIKE -> AccountAction.LIKE
+    AccountAction.ADD_LATER -> AccountAction.REMOVE_LATER
+    AccountAction.REMOVE_LATER -> AccountAction.ADD_LATER
 }
 
 // A successful HTTP exchange alone does not establish that the account changed.
@@ -37,27 +45,29 @@ internal suspend fun confirmAction(
     item: Film, expected: AccountAction, read: suspend (Film) -> AccountButton?,
     send: suspend (AccountButton) -> Unit
 ): Boolean {
-    val type = if(expected == AccountAction.LIKE || expected == AccountAction.REMOVE_LIKE) Kind.VIDEO else Kind.CHANNEL
+    val type = if(expected.rating || expected.later) Kind.VIDEO else Kind.CHANNEL
     require(item.youtube && item.kind == type && Resource(type,item.id).valid)
     val fresh = read(item)?.takeIf { it.target == item.id && it.action == expected } ?: return false
     currentCoroutineContext().ensureActive()
     send(fresh)
     currentCoroutineContext().ensureActive()
     val after = read(item)
+    currentCoroutineContext().ensureActive()
     return after?.target == item.id && after.action == expected.reverse
 }
 
 @Composable
-internal fun accountAction(item: Film, refresh: Int): AccountAction? {
+internal fun accountAction(item: Film): AccountAction? {
     if(!LocalLibrary.current.signedIn || !item.youtube ||
         item.kind == Kind.PLAYLIST || !Resource(item.kind,item.id).valid) return null
     val tv = LocalTvAccount.current
-    var action by remember(tv,item.key,refresh) { mutableStateOf<AccountAction?>(null) }
-    LaunchedEffect(tv,item.key,refresh) {
+    val version by tv.version.collectAsState()
+    var action by remember(tv,version,item.key) { mutableStateOf<AccountAction?>(null) }
+    LaunchedEffect(tv,version,item.key) {
         try {
             val result = tv.button(item)
             ensureActive()
-            action = result?.takeIf { it.target == item.id }?.action
+            if (version == tv.version.value) action = result?.takeIf { it.target == item.id }?.action
         } catch(e: CancellationException) { throw e }
         catch(_: Exception) { /* No verified button, no action. */ }
     }
@@ -66,27 +76,34 @@ internal fun accountAction(item: Film, refresh: Int): AccountAction? {
 
 @Composable
 internal fun AccountFollow(h: HomeState, owner: Film, screen: ChannelScreen) {
-    var refresh by remember(screen) { mutableIntStateOf(0) }
-    val action = accountAction(owner,refresh)
+    val revision by LocalTvAccount.current.version.collectAsState()
+    var verified by remember(screen,owner.key,revision) { mutableStateOf<AccountAction?>(null) }
+    val action = verified ?: accountAction(owner)
     LaunchedEffect(screen,action) {
         screen.membership = action?.let { it == AccountAction.UNSUBSCRIBE }
     }
     if(screen.confirmFollow && action != null) {
-        ConfirmYouTubeAction(h,owner,action) { submitted ->
+        ConfirmYouTubeAction(h,owner,action,onConfirmed = { verified = it }) {
             screen.confirmFollow = false
-            if(submitted) refresh++
         }
     }
 }
 
 @Composable
-internal fun ConfirmYouTubeAction(h: HomeState,item: Film,action: AccountAction,close: (Boolean) -> Unit) {
+internal fun ConfirmYouTubeAction(
+    h: HomeState, item: Film, action: AccountAction,
+    onConfirmed: (AccountAction) -> Unit = {}, close: (Boolean) -> Unit
+) = key(h,item.key,action) {
     val tv = LocalTvAccount.current
     val revision = remember(tv) { tv.version.value }
     var confirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     UpperKeys { key ->
+        if (!h.connected || revision != tv.version.value) {
+            close(false)
+            return@UpperKeys
+        }
         if(!busy) when(key) {
             Remote.BACK -> close(false)
             Remote.RIGHT -> confirm = true
@@ -96,27 +113,43 @@ internal fun ConfirmYouTubeAction(h: HomeState,item: Film,action: AccountAction,
                 scope.launch {
                     val changed = try {
                         withTimeoutOrNull(20000) { tv.changeButton(item,action,revision) } == true
-                    } catch(e: CancellationException) { throw e }
+                    } catch(e: CancellationException) {
+                        // A token refresh may supersede this operation without
+                        // cancelling the visible dialog. Never leave it busy.
+                        ensureActive()
+                        false
+                    }
                     catch(_: Exception) { false }
                     ensureActive()
-                    if(tv.version.value != revision) return@launch
-                    if(item.kind == Kind.CHANNEL) {
+                    if(tv.version.value != revision) {
+                        close(false)
+                        return@launch
+                    }
+                    if(changed && item.kind == Kind.CHANNEL) {
                         val stale = h.fetched.keys.filter { it == "channels" || it.startsWith("subs/") }
                         for(key in stale) {
                             h.fetched.remove(key)
                             h.continuations.remove(key)
                         }
-                        if(h.channel == item.id && action == AccountAction.UNSUBSCRIBE && changed) h.channel = ""
-                    } else {
-                        h.continuations.remove("liked")
-                        h.fetched.remove("liked")
+                        if(h.channel == item.id && action == AccountAction.UNSUBSCRIBE) h.channel = ""
+                    } else if (changed) {
+                        val shelf = if(action.later) "later" else "liked"
+                        h.continuations.remove(shelf)
+                        h.fetched.remove(shelf)
                     }
-                    h.retry++
+                    if (changed) {
+                        // confirmAction has already read back this exact control.
+                        // Keep focus on the same button without a third read.
+                        onConfirmed(action.reverse)
+                        h.retry++
+                    }
                     h.message = if(!changed) "Не удалось подтвердить изменение в YouTube" else when(action) {
                         AccountAction.SUBSCRIBE -> "Подписка оформлена"
                         AccountAction.UNSUBSCRIBE -> "Подписка отменена"
                         AccountAction.LIKE -> "Добавлено в понравившиеся"
                         AccountAction.REMOVE_LIKE -> "Отметка снята"
+                        AccountAction.ADD_LATER -> "Добавлено в «Смотреть позже»"
+                        AccountAction.REMOVE_LATER -> "Убрано из «Смотреть позже»"
                     }
                     close(true)
                 }
@@ -135,7 +168,11 @@ internal fun ConfirmYouTubeAction(h: HomeState,item: Film,action: AccountAction,
             if(busy) Label("Проверяем изменение в YouTube…",17)
             else Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 Chip("Отмена",!confirm)
-                Chip(if(action == AccountAction.REMOVE_LIKE) "Убрать отметку" else action.label,confirm)
+                Chip(when(action) {
+                    AccountAction.REMOVE_LIKE -> "Убрать отметку"
+                    AccountAction.REMOVE_LATER -> "Убрать"
+                    else -> action.label
+                },confirm)
             }
         }
     }

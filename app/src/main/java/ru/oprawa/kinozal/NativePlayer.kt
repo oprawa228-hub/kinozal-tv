@@ -29,8 +29,9 @@ import ru.oprawa.kinozal.NativeAction.*
 
 @Composable
 internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
-        tube: TubePlayback? = null, reload: (() -> Unit)? = null,
-        switchShort: (Int) -> Boolean = { false }, recover: (() -> Unit)? = null,
+        tube: TubePlayback? = null, reload: ((Long?) -> Unit)? = null,
+        switchShort: (Int) -> Boolean = { false }, recover: ((Long?) -> Unit)? = null,
+        recoveryPosition: Long? = null,
         refreshLive: (suspend () -> LiveSource)? = null, recommendationsVisible: Boolean = false,
         openChannel: ((Film) -> Unit)? = null, onPlaying: () -> Unit = {},
         preview: Boolean = false, shortHome: HomeState? = null, warm: ShortWarmup? = null,
@@ -74,7 +75,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
     if (hasChat) ChatSubscription(chat,film.id,tube.chatToken.orEmpty(),
         visible && !session.settingsOpen && session.error == null && !session.ended)
     LaunchedEffect(session, session.requestAlternate, visible) {
-        if (visible && !session.disposed && session.requestAlternate) recover?.invoke()
+        if (visible && !session.disposed && session.requestAlternate) recover?.invoke(session.restartPosition() ?: recoveryPosition)
     }
     val request = session.liveRequest
     if (request != null && visible && session.playing && refreshLive != null) {
@@ -127,26 +128,31 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
     // Never use a catalogue duration, especially for adaptive streams with changing windows.
     val segments = remember(raw, session.duration) { normalize(raw, session.duration) }
     val latest by rememberUpdatedState(segments)
-    DisposableEffect(session) {
-        host.onForeground = { session.foreground = true; visible = true }
-        if (film.live || film.short) {
-            visible = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            session.foreground = visible
-        }
-        session.open()
-        onDispose { host.onForeground = {}; session.release() }
-    }
-    // While an editor or a system sheet owns the remote, the player does not
-    // receive MainActivity's usual pause callback. Do not silently resume later.
-    if (session.settingsOpen || preview || session.confirmLike != null) DisposableEffect(host,session) {
+    // The topmost remote handler can belong to a sheet, a channel or a chat panel.
+    // Playback must follow the Activity even when that sheet owns all input.
+    DisposableEffect(host,session) {
+        val lifecycle = host.lifecycle
+        visible = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        session.foreground = visible
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                visible = false
-                session.suspendPlayback()
+            when(event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    visible = false
+                    session.suspendPlayback()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    session.foreground = true
+                    visible = true
+                }
+                else -> Unit
             }
         }
-        host.lifecycle.addObserver(observer)
-        onDispose { host.lifecycle.removeObserver(observer) }
+        lifecycle.addObserver(observer)
+        session.open(recoveryPosition)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            session.release()
+        }
     }
     LaunchedEffect(session) {
         while (isActive) {
@@ -184,12 +190,12 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         }
         close()
     }
-    if(!preview) PlayerRemoteHandler(if (hasChat && chat.focused) null else session, pause = { visible = false; session.suspendPlayback() }) { key ->
+    if(!preview) PlayerRemoteHandler(if (hasChat && chat.focused) null else session, pause = { session.suspendPlayback() }) { key ->
         when {
             session.settingsOpen -> Unit
-            session.live && session.ended && key == Remote.OK && reload != null -> reload()
+            session.live && session.ended && key == Remote.OK && reload != null -> reload(session.restartPosition() ?: recoveryPosition)
             session.live && (session.error != null || session.ended) -> session.handle(key,::leavePlayer,guide)
-            session.error != null && key == Remote.OK && reload != null -> reload()
+            session.error != null && key == Remote.OK && reload != null -> reload(session.restartPosition() ?: recoveryPosition)
             hasChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
             key == Remote.OK && session.buttonTarget == CHANNEL ->
                 session.channel?.let { owner ->
@@ -263,6 +269,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         }
         if (film.short && !preview && shortHome != null && session.firstFrame) {
             ShortActions(session,shortHome)
+        } else if (!film.live && film.youtube && !preview && shortHome != null && session.firstFrame && library.signedIn) {
+            PlayerAccountActions(session,shortHome)
         }
         if (session.settingsOpen) PlayerSettingsOverlay(library) {
             session.finishSettings(host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -427,7 +435,13 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     fun currentChapter(at: Long = position) = chapters.indexOfLast { it.start <= at }
 
+    private val stalls = VodWatchdog()
+    private var droppedFrames = 0L
     private val audio = object : AnalyticsListener {
+        override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+            this@NativeSession.droppedFrames += droppedFrames
+        }
+
         override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
             if (firstAudio) return
             firstAudio = true
@@ -457,7 +471,10 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         }
     }
 
-    fun open() {
+    fun restartPosition(): Long? =
+        if(live || film.short || !firstFrame || ended) null else player.currentPosition.coerceAtLeast(0)
+
+    fun open(recoveryPosition: Long?) {
         if(previewOnly) {
             player.volume = if(library.shortPreview == ShortPreviewMode.SOUND) 1f else 0f
             player.repeatMode = Player.REPEAT_MODE_ONE
@@ -466,7 +483,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         player.addListener(this)
         player.addAnalyticsListener(audio)
         val start = if (film.live || film.id == "segment-test") C.TIME_UNSET
-            else library.start(film).takeIf { guest || it > 0 } ?: C.TIME_UNSET
+            else recoveryPosition ?: library.start(film).takeIf { guest || it > 0 } ?: C.TIME_UNSET
         if (speed != 1f) player.setPlaybackSpeed(speed)
         val cap = preferredQuality
         if(cap > 0) {
@@ -479,7 +496,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         else player.setMediaSource(paired, start)
         reportGuest("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
         player.prepare()
-        if ((!live && !film.short) || foreground) player.play()
+        if (foreground) player.play()
     }
 
     override fun onRenderedFirstFrame() {
@@ -555,7 +572,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             captions = choices(CAPTIONS).isNotEmpty(),audio = choices(AUDIO).isNotEmpty()
         ) else buildList {
             if (film.short && guest) add(SAVE)
-            if (film.short && !guest && likeAction != null) add(LIKE)
+            if (!guest && likeAction != null) add(LIKE)
             if (channel != null) add(CHANNEL)
             add(DETAILS)
             if (canDiscuss(film)) add(COMMENTS)
@@ -659,9 +676,12 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             player.prepare()
             return
         }
-        if (!live && !firstFrame && transport?.recovery != null && !disposed && !requestAlternate) {
+        val recoverable = error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        if (!live && (!firstFrame || recoverable && !film.short) && player.playWhenReady && foreground &&
+            transport?.recovery != null && !requestAlternate) {
             requestAlternate = true
-            reportGuest("Media3 initial failure, retry with ${transport.recovery}")
+            reportGuest("Media3 source failure, retry with ${transport.recovery}")
             return
         }
         if (live) reconnect.finish()
@@ -750,7 +770,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     fun suspendPlayback() {
         readingPause.cancel()
         settingsPause.cancel()
-        if (live) foreground = false
+        if (!foreground || disposed) return
+        foreground = false
         player.pause()
         save()
     }
@@ -766,7 +787,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             } else it.cancel()
         }
         save()
-        reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame")
+        reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame dropped=$droppedFrames")
         player.removeListener(this)
         player.removeAnalyticsListener(audio)
         player.release()
@@ -790,7 +811,31 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         history?.samplePlayer(now, position, duration)
         val isReady = player.playbackState == Player.STATE_READY
         buffering = player.playbackState == Player.STATE_BUFFERING && now - bufferingSince > 500 &&
-            (!live || foreground && player.playWhenReady)
+            foreground && player.playWhenReady
+        if (!live && !previewOnly && !disposed && error == null && !requestAlternate) {
+            when(stalls.sample(now, foreground && player.playWhenReady && !ended,
+                player.playbackState == Player.STATE_BUFFERING, player.isPlaying, transport?.recovery != null)) {
+                VodAction.WAIT -> Unit
+                VodAction.SWITCH -> {
+                    history?.checkpoint()
+                    reportGuest("Media3 buffering timeout, switching transport")
+                    requestAlternate = true
+                    return
+                }
+                VodAction.PREPARE -> {
+                    notifyUser("Повторяем подключение…")
+                    player.stop()
+                    player.prepare()
+                    return
+                }
+                VodAction.STOP -> {
+                    error = "Источник не ответил вовремя"
+                    panel = NativePanel.HIDDEN
+                    player.stop()
+                    return
+                }
+            }
+        }
         if (live && !ended) updateLiveWindow()
         if (message != null && now > messageUntil) message = null
         if (live && !ended && error == null && !disposed) monitorLive(now)
@@ -1090,7 +1135,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     fun handle(key: Remote, close: () -> Unit, guide: () -> Unit) {
-        if (live && !foreground && key != Remote.BACK) return
+        if (!foreground && key != Remote.BACK) return
         recordInput(key.name)
         if (live && (error != null || ended)) {
             if (key == Remote.BACK) close()

@@ -72,7 +72,7 @@ private fun JSONObject.accountPicture(): String {
 // Layout wrappers vary between the TV and web clients. Only explicitly named renderers
 // may supply personal data. Never retain the response or visit tracking and token fields.
 private fun JSONObject.forEachDetail(visitor: (String, JSONObject) -> Boolean) {
-    if (optJSONObject("responseContext")?.optJSONObject("mainAppWebResponseContext")
+    if (has("error") || optJSONObject("responseContext")?.optJSONObject("mainAppWebResponseContext")
             ?.optBoolean("loggedOut") == true) return
     var remaining = 12000
     fun walk(value: Any?, depth: Int) {
@@ -86,7 +86,8 @@ private fun JSONObject.forEachDetail(visitor: (String, JSONObject) -> Boolean) {
                 val keys = value.keys()
                 while (remaining > 0 && keys.hasNext()) {
                     val key = keys.next()
-                    if (key == "responseContext" || key == "trackingParams" || key == "serviceEndpoint") continue
+                    if (key == "responseContext" || key == "trackingParams" || key == "serviceEndpoint" ||
+                        key == "adSlotRenderer" || key == "promotedVideoRenderer") continue
                     val child = value.opt(key)
                     if (child is JSONObject && visitor(key, child)) continue
                     walk(child, depth + 1)
@@ -201,10 +202,15 @@ internal fun parseAccountIdentity(response: JSONObject): AccountIdentity? {
     return (active.ifEmpty { selected }).singleOrNull()
 }
 
+private fun JSONObject.historyCommand(): JSONObject? {
+    val command = optJSONObject("navigationEndpoint") ?: optJSONObject("onSelectCommand") ?: optJSONObject("endpoint")
+        ?: optJSONObject("onTap") ?: optJSONObject("rendererContext")?.optJSONObject("commandContext")?.optJSONObject("onTap")
+    return command?.optJSONObject("innertubeCommand") ?: command
+}
+
 private fun JSONObject.historyQuery(): String {
-    val endpoint = optJSONObject("navigationEndpoint") ?: optJSONObject("onSelectCommand") ?: optJSONObject("endpoint")
-    return endpoint?.optJSONObject("searchEndpoint").textAt("query")
-        .ifEmpty { textAt("query") }.ifEmpty { textAt("suggestion") }
+    return historyCommand()?.optJSONObject("searchEndpoint").textAt("query")
+        .ifEmpty { textAt("query") }.ifEmpty { textAt("searchQuery") }.ifEmpty { textAt("suggestion") }
 }
 
 internal fun parseAccountSearches(response: JSONObject): List<String> {
@@ -212,18 +218,14 @@ internal fun parseAccountSearches(response: JSONObject): List<String> {
     response.forEachDetail { kind, node ->
         // Never infer a query from a watched video's title, ordinary autocomplete or related searches.
         val personal = when (kind) {
-            "historySuggestionRenderer", "searchHistoryItemRenderer", "searchHistoryEntryRenderer" -> true
-            "searchSuggestionRenderer" -> {
-                val origin = node.opt("fromHistory")
-                val previous = node.opt("isHistory")
-                // Autocomplete and previous searches can share a renderer. An explicit
-                // negative flag wins over presentation hints such as the clock icon.
-                origin != false && previous != false && (origin == true || previous == true ||
-                    node.optJSONObject("icon").textAt("iconType") in setOf("HISTORY", "SEARCH_HISTORY"))
-            }
+            "historySuggestionRenderer", "searchHistoryItemRenderer", "searchHistoryEntryRenderer",
+            "searchHistoryItemViewModel", "historySuggestionViewModel" -> true
+            "searchSuggestionRenderer", "searchSuggestionViewModel" ->
+                node.opt("fromHistory") == true || node.opt("isHistory") == true ||
+                    node.optJSONObject("icon").textAt("iconType") in setOf("HISTORY", "SEARCH_HISTORY")
             else -> return@forEachDetail false
         }
-        if (personal && entries.size < 30) {
+        if (personal && node.opt("fromHistory") != false && node.opt("isHistory") != false && entries.size < 30) {
             val text = node.historyQuery()
             if (text.isNotBlank()) entries.putIfAbsent(text.lowercase(Locale.ROOT), text)
         }
@@ -238,15 +240,14 @@ private fun JSONObject.searchTab(): String? {
     var params: String? = null
     forEachDetail { kind, node ->
         val label = when (kind) {
-            "tabRenderer" -> node.textAt("title")
-            "chipCloudChipRenderer", "chipViewModel" -> node.textAt("text")
+            "tabRenderer", "tvTabRenderer", "expandableTabRenderer" -> node.textAt("title")
+            "chipCloudChipRenderer", "chipViewModel" -> node.textAt("text").ifEmpty { node.textAt("label") }
             else -> return@forEachDetail false
         }
         if (params != null || node.optBoolean("selected") || node.optBoolean("isSelected")) return@forEachDetail true
         if (label.lowercase(Locale.ROOT) !in setOf("search history", "история поиска", "история запросов",
                 "recent searches", "недавние запросы")) return@forEachDetail false
-        val endpoint = node.optJSONObject("endpoint") ?: node.optJSONObject("navigationEndpoint")
-            ?: node.optJSONObject("onTap")?.optJSONObject("innertubeCommand")
+        val endpoint = node.historyCommand()
         val browse = endpoint?.optJSONObject("browseEndpoint") ?: return@forEachDetail false
         if (browse.opt("browseId") == "FEhistory") {
             params = (browse.opt("params") as? String)?.takeIf {
@@ -311,6 +312,31 @@ internal suspend fun TvAccount.profiles(): List<AccountProfile> = withContext(Di
     loadAccountProfiles(this@profiles::readAccount, this@profiles::readWebAccount)
 }
 
+internal suspend fun channelSearches(
+    generation: () -> Long, tv: DetailsRequest, web: DetailsRequest, sameChannel: suspend () -> Boolean
+): List<String> {
+    val initial = generation()
+    fun checkSession() {
+        if (initial != generation()) throw CancellationException()
+    }
+    var verified = false
+    val rows = loadAccountSearches({ path, body ->
+        checkSession()
+        tv(path, body)
+    }, { path, body ->
+        checkSession()
+        if (!verified) {
+            if (!sameChannel()) throw AccountSignInRequired()
+            checkSession()
+            verified = true
+        }
+        web(path, body)
+    })
+    checkSession()
+    return rows
+}
+
 internal suspend fun TvAccount.recentSearches(): List<String> = withContext(Dispatchers.Default) {
-    loadAccountSearches(this@recentSearches::readAccount, this@recentSearches::readWebAccount)
+    channelSearches({ version.value }, this@recentSearches::readAccount, this@recentSearches::readWebAccount,
+        this@recentSearches::sameWebChannel)
 }

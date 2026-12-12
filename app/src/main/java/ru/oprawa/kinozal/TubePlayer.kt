@@ -30,14 +30,16 @@ internal fun TubePlayer(
     var visible by remember { mutableStateOf(true) }
     val host = LocalActivity.current as MainActivity
     fun load(target: TubeRoute) { route = target; resolved = null; failure = null; checking = true; retry++ }
+    var recoveryPosition by remember { mutableStateOf<Long?>(null) }
     val source = resolved
     if (source != null) {
         val alternate = source.transport.recovery
         val renew: (suspend () -> LiveSource)? = if (source.transport.hls != null) {
             { renewLive(source.film.id) { resolveTube(film,TubeRoute.AUTO,library.qualityCap,audio) } }
         } else null
-        NativePlayer(source.film, library, close, source, { load(preferred) }, switchShort,
-            recover = alternate?.let { { load(it) } }, refreshLive = renew,
+        NativePlayer(source.film, library, close, source, { at -> recoveryPosition = at; load(preferred) }, switchShort,
+            recover = alternate?.let { target -> { at -> recoveryPosition = at; load(target) } },
+            recoveryPosition = recoveryPosition, refreshLive = renew,
             recommendationsVisible = recommendationsVisible, openChannel = openChannel,
             onPlaying=onPlaying, guide = guide, preview=preview, shortHome=shortHome,
             warm=warm, nextShort=nextShort, switchTime=switchTime)

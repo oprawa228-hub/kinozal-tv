@@ -20,8 +20,8 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
     val history = h.page == Page.LIBRARY && h.shelf == 0
     var undo by remember(f.key,signedIn) { mutableStateOf<Pair<String,Film>?>(null) }
     fun finish() { h.popup = null }
-    val button = if(signedIn && f.kind == Kind.VIDEO) accountAction(f,0) else null
-    var pending by remember(f.key) { mutableStateOf<AccountAction?>(null) }
+    val buttons = if(signedIn && f.kind == Kind.VIDEO) menuAccountActions(f) else emptyList()
+    var pending by remember(h,f.key) { mutableStateOf<AccountAction?>(null) }
     pending?.let { target ->
         ConfirmYouTubeAction(h,f,target) { sent ->
             pending = null
@@ -49,7 +49,7 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
         if (f.kind != Kind.CHANNEL && channel != null && h.page != Page.COLLECTION) {
             commands["Открыть канал"] = { finish(); h.openCollection(channel) }
         }
-        if(button != null) commands[button.label] = { pending = button }
+        for (button in buttons) commands[button.label] = { pending = button }
     } else if(undo != null) {
         commands["Вернуть"] = {
             val (key,item) = undo!!

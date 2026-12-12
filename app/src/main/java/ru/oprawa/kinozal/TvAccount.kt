@@ -17,7 +17,7 @@ import javax.net.ssl.HttpsURLConnection
 private const val TV_AGENT = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
 internal val LocalTvAccount = androidx.compose.runtime.staticCompositionLocalOf<TvAccount> { error("Missing account") }
 private const val ROOT = "https://www.youtube.com/youtubei/v1/"
-private val accountReads = setOf("browse", "account/accounts_list", "account/account_menu", "guide")
+private val accountReads = setOf("browse", "account/accounts_list", "account/account_menu", "guide", PLAYLIST_CHOOSER)
 internal fun accountTarget(path: String): String {
     require(path in accountReads)
     return ROOT + path
@@ -213,6 +213,9 @@ internal class TvAccount(context: Context) {
     private val lock = Mutex()
     private var access: SessionAccess? = null
     private val tabs = SubscriptionTabs()
+    private val webCheck = Mutex()
+    private var matchedVersion = -1L
+    private var matchedAt = 0L
     // Publish the commit even when the initiating QR screen was dismissed during the
     // atomic file write. A prior home, consent or queue must never outlive a session.
     private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -321,15 +324,19 @@ internal class TvAccount(context: Context) {
         catch(e: Exception) { if(BuildConfig.DEBUG) report("Activation bridge ${e.javaClass.simpleName}"); throw LoginFailure(LoginIssue.UNAVAILABLE) }
     }
 
-    suspend fun login(display: (TvCode) -> Unit) = lock.withLock {
+    suspend fun login(display: (TvCode) -> Unit) {
+        val session = generation
         val result = authorize(null,display)
         val active = result.access()
         val token = result.validToken("refresh")
-        currentCoroutineContext().ensureActive()
-        // Authorize before replacing the old session. A cancelled QR challenge must not sign it out.
-        withContext(NonCancellable) {
-            storage { vault.store(token) }
-            changeSession(active)
+        // A QR challenge can take minutes. Keep the existing session usable until commit.
+        lock.withLock {
+            currentCoroutineContext().ensureActive()
+            if(generation != session) throw CancellationException()
+            withContext(NonCancellable) {
+                storage { vault.store(token) }
+                changeSession(active)
+            }
         }
     }
 
@@ -361,22 +368,43 @@ internal class TvAccount(context: Context) {
     internal suspend fun readWebAccount(path: String, body: JSONObject): JSONObject =
         withContext(Dispatchers.Default) { request(path,body,true) }
 
+    // Only cache successful read-only checks, never authorizations for writes.
+    internal suspend fun sameWebChannel(): Boolean {
+        val session = generation
+        return webCheck.withLock {
+            if(session != generation) throw CancellationException()
+            if(matchedVersion == session && clockMs()-matchedAt in 0 until 60_000L) return@withLock true
+            val matched = sameHistoryChannel(activeToken().page,::readAccount,::readWebAccount)
+            if(session != generation) throw CancellationException()
+            if(matched) {
+                matchedVersion = session
+                matchedAt = clockMs()
+            }
+            matched
+        }
+    }
+
     internal suspend fun watchNext(query: JSONObject, web: Boolean): JSONObject =
         withContext(Dispatchers.Default) {
             val session = generation
-            if(web && !sameHistoryChannel(activeToken().page,::readAccount,::readWebAccount))
+            if(web && !sameWebChannel())
                 throw AccountSignInRequired()
             if(session != generation) throw CancellationException()
             authorizedRead(NEXT,nextQuery(query),web)
         }
 
-    suspend fun button(item: Film): AccountButton? = withContext(Dispatchers.Default) {
+    suspend fun button(item: Film, later: Boolean = false): AccountButton? = withContext(Dispatchers.Default) {
         require(item.youtube && Resource(item.kind,item.id).valid)
+        val revision = generation
         when(item.kind) {
             Kind.CHANNEL -> subscriptionButton(readAccount("browse",JSONObject().put("browseId",item.id)),item.id)
-            Kind.VIDEO -> likeButton(watchNext(JSONObject().put("videoId",item.id),false),item.id)
+            Kind.VIDEO -> {
+                val next = watchNext(JSONObject().put("videoId",item.id),false)
+                if (revision != generation) throw CancellationException()
+                if (later) watchLaterButton(next,item.id,::readAccount) else likeButton(next,item.id)
+            }
             Kind.PLAYLIST -> null
-        }
+        }.also { if (revision != generation) throw CancellationException() }
     }
 
     // Called only after explicit confirmation. Re-read the button, reject a stale
@@ -384,13 +412,17 @@ internal class TvAccount(context: Context) {
     suspend fun changeButton(item: Film, expected: AccountAction, revision: Long): Boolean =
         withContext(Dispatchers.Default) {
             if(generation != revision) throw CancellationException()
-            confirmAction(item,expected,::button) { fresh ->
+            confirmAction(item,expected,{ target ->
+                if(generation != revision) throw CancellationException()
+                button(target,expected.later)
+            }) { fresh ->
                 val active = activeToken()
                 if(generation != revision) throw CancellationException()
                 if(active.page != null && !confirmed(active,AccountProfile(AccountIdentity("","",""),active.page,false)))
                     throw AccountSignInRequired()
                 lock.withLock {
                     if(generation != revision || active !== access) throw CancellationException()
+                    currentCoroutineContext().ensureActive()
                     val url = ROOT + expected.resourcePath
                     val json = accountBody(fresh.payload).toString()
                     val raw = runInterruptible(Dispatchers.IO) {
@@ -398,9 +430,8 @@ internal class TvAccount(context: Context) {
                     }
                     if(!raw.startsWith("200")) throw IOException()
                     val data = JSONObject(raw.substring(3))
-                    if(data.has("error") || data.optJSONObject("responseContext")
-                            ?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut") == true)
-                        throw IOException()
+                    if(data.unavailable() || expected.later && data.has("status") &&
+                        data.opt("status") != "STATUS_SUCCEEDED") throw IOException()
                 }
             }.also { changed ->
                 if(generation != revision) throw CancellationException()
@@ -429,7 +460,8 @@ internal class TvAccount(context: Context) {
                 } }
                 return response
             }
-            if (web || url !in setOf(ROOT + "browse",NEXT) || (status != 401 && !signedOut)) throw IOException()
+            if (status != 401 && !signedOut) throw IOException()
+            if (web || signedOut && url !in setOf(ROOT + "browse", NEXT)) throw AccountSignInRequired()
             if(query.optString("browseId")=="FEchannels") throw AccountSignInRequired()
             if (attempt == 0) token = activeToken(token)
         }
@@ -445,11 +477,19 @@ internal class TvAccount(context: Context) {
         val session = generation
         val active = activeToken()
         if(session != generation) throw CancellationException()
+        if(active.page != null && !confirmed(active, AccountProfile(AccountIdentity("","",""),active.page,false)))
+            throw AccountSignInRequired()
         val payload = accountBody(JSONObject().put("query",query)).toString()
-        val raw = runInterruptible(Dispatchers.IO) { exchange(ACCOUNT_SEARCH,payload,active.token,false,active.page) }
+        // A search can change remote history. Do not retry or cross a channel switch.
+        val raw = lock.withLock {
+            if(session != generation || active !== access) throw CancellationException()
+            runInterruptible(Dispatchers.IO) { exchange(ACCOUNT_SEARCH,payload,active.token,false,active.page) }
+        }
         if(session != generation) throw CancellationException()
         if(!raw.startsWith("200")) throw IOException()
-        parseSearchResponse(JSONObject(raw.substring(3)))
+        val data = JSONObject(raw.substring(3))
+        if(data.unavailable()) throw AccountSignInRequired()
+        parseSearchResponse(data)
     }
 
     private suspend fun confirmed(active: SessionAccess, target: AccountProfile): Boolean {
@@ -614,20 +654,38 @@ internal class TvAccount(context: Context) {
     }
 
     suspend fun fetch(feed: AccountFeed, next: String? = null): AccountPage =
-        withContext(Dispatchers.Default) {
-            when(feed) {
-                AccountFeed.SUBSCRIPTIONS, AccountFeed.CHANNELS -> subscriptionPage(feed,next,tabs) { path, body, web ->
-                    request(path,body,web)
-                }
-                else -> accountBrowse(feed,next) { request("browse",it,false) }
-            }
+        fetchPage(feed,next,tabs)
+
+    internal suspend fun fetchPage(feed: AccountFeed, next: String?, directory: SubscriptionTabs): AccountPage {
+        val session = generation
+        suspend fun read(path: String, body: JSONObject, web: Boolean): JSONObject {
+            if(session != generation) throw CancellationException()
+            if(web && !sameWebChannel()) throw AccountSignInRequired()
+            if(session != generation) throw CancellationException()
+            val data = request(path,body,web)
+            if(session != generation) throw CancellationException()
+            return data
         }
+        return withContext(Dispatchers.Default) {
+            when(feed) {
+                AccountFeed.SUBSCRIPTIONS, AccountFeed.CHANNELS -> subscriptionPage(feed,next,directory,::read)
+                else -> accountBrowse(feed,next) { read("browse",it,false) }
+            }.also { if(session != generation) throw CancellationException() }
+        }
+    }
 
     suspend fun collection(film: Film, next: String? = null): AccountPage = withContext(Dispatchers.Default) {
+        val session = generation
         require(film.kind == Kind.CHANNEL || film.kind == Kind.PLAYLIST)
-        if(film.id.startsWith("tvtab:")) return@withContext tabs.open(film,next) { body -> request("browse",body,false) }
-        val id = if(film.kind == Kind.PLAYLIST) "VL" + film.id.removePrefix("VL") else film.id
-        val request = if(next == null) JSONObject().put("browseId",id) else JSONObject().put("continuation",next)
-        parseAccountCollection(readAccount("browse",request))
+        if(film.id.startsWith("tvtab:")) {
+            tabs.open(film,next) { body ->
+                if(session != generation) throw CancellationException()
+                request("browse",body,false)
+            }
+        } else {
+            val id = if(film.kind == Kind.PLAYLIST) "VL" + film.id.removePrefix("VL") else film.id
+            val request = if(next == null) JSONObject().put("browseId",id) else JSONObject().put("continuation",next)
+            parseAccountCollection(readAccount("browse",request))
+        }.also { if(session != generation) throw CancellationException() }
     }
 }

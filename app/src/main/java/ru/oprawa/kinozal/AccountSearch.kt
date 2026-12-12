@@ -8,7 +8,7 @@ import org.json.JSONObject
 // Do not send incremental keystrokes, links, direct watch IDs or channel handles as a search.
 internal fun accountSearchAllowed(query: String, confirmed: Boolean): Boolean =
     confirmed && query.isNotBlank() && query.length <= 512 && query.none { it.isISOControl() } &&
-        !query.contains("://") && !query.startsWith('@') && resource(query) == null
+        !query.contains("://") && !query.trimStart().startsWith('@') && resource(query.trim()) == null
 
 internal suspend fun parseSearchResponse(response: JSONObject): List<Film> {
     val result = accountBrowse(AccountFeed.HOME,null) { response }
@@ -22,6 +22,7 @@ internal suspend fun searchWithAccount(
     limited: () -> Unit
 ): List<Film> {
     require(accountSearchAllowed(query,true))
+    currentCoroutineContext().ensureActive()
     try {
         val rows = personal(query)
         currentCoroutineContext().ensureActive()
@@ -29,5 +30,6 @@ internal suspend fun searchWithAccount(
     } catch(e: CancellationException) { throw e }
     catch(_: Exception) { currentCoroutineContext().ensureActive() }
     limited()
-    return fallback()
+    currentCoroutineContext().ensureActive()
+    return fallback().also { currentCoroutineContext().ensureActive() }
 }
