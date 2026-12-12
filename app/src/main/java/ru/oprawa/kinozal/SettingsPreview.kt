@@ -222,15 +222,16 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
         BUTTONS,QUALITY,SPEED,TIMEOUT,SKIP,MARKS,RESUME,CAPTION_SIZE,SOUND,SUBTITLES ->
             PlayerSample(lib,item,option,tick,motion,value)
         else -> {
-            PreviewScene(phase,if(item==ABOUT || item==UPDATE || item==PROFILE || item==ACCOUNT) 1 else 0,Modifier.fillMaxSize())
+            PreviewScene(phase,if(item==ABOUT || item==UPDATE || item==PROFILE || item==ACCOUNT) 1 else 0,
+                Modifier.fillMaxSize(), reserveClock = item == CLOCK || item == LARGE)
             Box(Modifier.fillMaxSize().background(exampleShade))
             when(item) {
                 CLOCK,LARGE -> {
-                    if(lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(15.dp)
-                        .background(Base.copy(.65f),CircleShape).padding(11.dp,6.dp)) { WatchClock() }
-                    Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-                        Label("Закат у озера",25,bold=true)
-                        Label("Лесные истории   ·   8 минут",14,White)
+                    if(lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)
+                        .background(Base.copy(.65f),CircleShape).padding(11.dp,4.dp)) { WatchClock() }
+                    Column(Modifier.align(Alignment.BottomStart).padding(start=19.dp, bottom=10.dp)) {
+                        Label("Масюся и Моисей",23,bold=true)
+                        Label("У озера   ·   8 минут",14,White)
                     }
                 }
                 ACCOUNT -> {
@@ -402,7 +403,7 @@ private fun BoxScope.ReadingSample(lib: Library,item: Setting,option: Int,phase:
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(.48f).aspectRatio(16f/9).clipToBounds()) {
             PreviewScene(phase,0,Modifier.fillMaxSize())
-            if(paused) Row(Modifier.align(Alignment.Center).size(42.dp).background(Base.copy(.64f),CircleShape),
+            if(paused) Row(Modifier.align(Alignment.TopEnd).padding(5.dp).size(30.dp).background(Base.copy(.64f),CircleShape),
                 horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
                 repeat(2) { Box(Modifier.padding(2.dp).size(4.dp,15.dp).background(White)) }
             }
@@ -414,8 +415,8 @@ private fun BoxScope.ReadingSample(lib: Library,item: Setting,option: Int,phase:
                 if(lib.flag("discussionAvatars")) Avatar(if(rank) Film("m","Миша","Миша",kind=Kind.CHANNEL) else Film("l","Лера","Лера",kind=Kind.CHANNEL),28)
                 Label(if(rank) "Миша  ·  2 дня" else "Лера  ·  5 мин",13,Muted)
             }
-            Label(if(rank) "Сколько оттенков у неба! А как тихо становится над озером к вечеру." else
-                "Заметили, как лисёнок слушает птиц? Даже ушами шевелит.",font,lines=5)
+            Label(if(rank) "Моисей так уютно устроился рядом с Масюсей!" else
+                "Смотрите, Масюся тянется лапкой к светлячку!",font,lines=5)
         }
     }
 }

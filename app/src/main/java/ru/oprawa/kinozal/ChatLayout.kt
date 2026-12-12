@@ -56,8 +56,8 @@ internal fun chatDirection(key: Remote, left: Boolean): Remote = when {
 }
 
 private val sampleChat = listOf(
-    LiveMessage("0","Лена","","А вы заметили, как лисёнок моргает?"),
-    LiveMessage("1","Миша","","У него ещё и хвост двигается!"),
+    LiveMessage("0","Лена","","Масюся поймает светлячка?"),
+    LiveMessage("1","Миша","","А Моисей уже дремлет!"),
     LiveMessage("2","Ника","","Какой красивый свет на воде"),
     LiveMessage("3","Артём","","А где это озеро?"),
     LiveMessage("4","Мария","","Я бы здесь поставила палатку и осталась до утра."),

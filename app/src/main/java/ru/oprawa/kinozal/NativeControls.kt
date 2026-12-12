@@ -177,7 +177,7 @@ private fun BoxScope.ShortCard(layout: ShortControlLayout, shortScreen: Boolean,
                 TransportText(author,14,modifier=Modifier.weight(1f))
             }
         }
-        TransportText(film?.title ?: "Лисёнок у озера",if(shortScreen) 17 else 20,bold=true,
+        TransportText(film?.title ?: "Котики у озера",if(shortScreen) 17 else 20,bold=true,
             modifier=Modifier.padding(horizontal=18.dp),lines=if (shortScreen) 3 else 4)
         Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
             if (range.first > 0) ShortChevron(false,Modifier.align(Alignment.CenterStart))

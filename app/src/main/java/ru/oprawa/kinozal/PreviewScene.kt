@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.PathParser
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -23,25 +22,26 @@ import kotlin.math.sin
 // The setting owns the playhead. The same phase always produces the same picture,
 // including when paused or used as a thumbnail in another example.
 @Composable
-internal fun PreviewScene(phase: Float, variant: Int, modifier: Modifier = Modifier) {
-    val picture = remember(variant) { LakePicture(variant) }
+internal fun PreviewScene(phase: Float, variant: Int, modifier: Modifier = Modifier,
+                          reserveClock: Boolean = false) {
+    val picture = remember(variant, reserveClock) { LakePicture(variant, reserveClock) }
     Canvas(modifier) {
         drawIntoCanvas { picture.draw(it.nativeCanvas, size.width, size.height, phase) }
     }
 }
 
 private const val TURN = (2 * PI).toFloat()
-private fun outline(data: String): Path = PathParser().parsePathString(data).toPath().asAndroidPath()
-private fun wash(y0: Float, y1: Float, vararg colors: Int) =
+internal fun outline(data: String): Path = PathParser().parsePathString(data).toPath().asAndroidPath()
+internal fun wash(y0: Float, y1: Float, vararg colors: Int) =
     LinearGradient(0f, y0, 0f, y1, colors, null, Shader.TileMode.CLAMP)
 
-private inline fun Frame.layer(draw: Frame.() -> Unit) {
+internal inline fun Frame.layer(draw: Frame.() -> Unit) {
     val checkpoint = save()
     draw()
     restoreToCount(checkpoint)
 }
 
-private open class Illustration {
+internal open class Illustration {
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
     fun ink(color: Int): Paint {
         brush.shader = null
@@ -80,7 +80,7 @@ private object Hills {
         "L279 226 292 234 Q247 220 165 224 L141 223 97 226 Z")
 }
 
-private class LakePicture(private val variant: Int) : Illustration() {
+private class LakePicture(private val variant: Int, private val reserveClock: Boolean) : Illustration() {
     private fun tone(dusk: Long, night: Long, day: Long) =
         when (variant) { 1 -> night; 2 -> day; else -> dusk }.toInt()
 
@@ -112,10 +112,8 @@ private class LakePicture(private val variant: Int) : Illustration() {
         val span = width / unit
         val angle = phase * TURN
         val wind = sin(angle)
-        // Recompose for portrait. Keep the fox on the left third and the sun
-        // above its ears rather than cropping a landscape frame down the middle.
         val wide = ((span - 150f) / 260f).coerceIn(0f, 1f)
-        val sun = span * (.72f - .063f * wide)
+        val sun = span * (.78f - .027f * wide)
         c.layer {
             clipRect(0f, 0f, width, height)
             scale(unit, unit)
@@ -126,7 +124,7 @@ private class LakePicture(private val variant: Int) : Illustration() {
                 drawCircle(x, (i * 29 % 80) + 6f, .8f + .43f * sin(i + angle * 2f), ink(disc))
             }
             layer {
-                translate(sun, 57f + wide * 28f + 2f * wind)
+                translate(sun, 54f + wide * 5f + 2f * wind)
                 drawCircle(0f, 0f, 103f, shade(halo))
                 if (variant == 1) drawPath(Hills.moon, ink(disc))
                 else drawCircle(0f, 0f, 25f, ink(disc))
@@ -136,7 +134,7 @@ private class LakePicture(private val variant: Int) : Illustration() {
             cloud(span * .65f + 7f * wind, 96f, .51f)
             if (variant != 1 && wide > .4f) {
                 for (i in 0..2) layer {
-                    translate(span * .55f + i * 15f + 15f * wind, 70f - i * 5 + 6f * cos(angle + i))
+                    translate(span * .54f + i * 14f + 12f * wind, 31f - i * 5 + 4f * cos(angle + i))
                     scale(.55f + .1f * i, .6f + .54f * sin(angle * 10 + i))
                     drawPath(Hills.bird, ink(forest))
                 }
@@ -179,14 +177,13 @@ private class LakePicture(private val variant: Int) : Illustration() {
                 drawPath(Hills.ledge, shade(ridge))
                 drawPath(Hills.edge, ink(rim))
             }
+            // The real date and clock share the upper-right corner of the home example.
             layer {
-                translate(span * .39f, 218f)
-                val zoom = .785f + .26f * wide
-                scale(zoom, zoom)
-                LittleFox.paint(this, angle)
+                if (reserveClock) scale(.86f, .86f, span * .44f, 211f)
+                LakeCats.paint(this, span, phase, variant)
             }
-            for (i in 0..6) {
-                val x = (i * 23f - 4f) * (.44f + .56f * wide)
+            for (i in 0..5) {
+                val x = (i * 23f - 4f) * (.20f + .80f * wide)
                 val y = 221f + i * 5f
                 tuft(x + 4f * wind, y, .83f + .06f * i, wind, if (i % 3 == 1) leaf else pine)
                 tuft(span - x + 5f * wind, y, 1f + (i % 3) * .25f, wind, if (i % 3 == 0) leaf else pine)
@@ -194,7 +191,7 @@ private class LakePicture(private val variant: Int) : Illustration() {
             for (i in 0..10) {
                 val x = span * ((i * 59 + 8) % 97) / 97f
                 val y = 139f + i * 29 % 83
-                if (x < span * .24f || x > span * .58f)
+                if (x < span * .07f || x > span * .83f)
                     drawCircle(x + 9f * sin(angle + i), y + 5f * cos(2 * angle + i),
                         1.45f + .75f * sin(2 * angle + i * 3), ink(light))
             }
@@ -218,117 +215,5 @@ private class LakePicture(private val variant: Int) : Illustration() {
         rotate(wind * 5f)
         scale(zoom, zoom)
         drawPath(Hills.blade, ink(color))
-    }
-}
-
-// Coordinates are local to the paws. The head rocks about the neck, while
-// the tail pivots independently at the hip and the scarf follows the breeze.
-private object LittleFox : Illustration() {
-    private val fur = wash(-133f, -54f, 0xffffac37.toInt(), 0xffff7126.toInt(), 0xffd73e20.toInt())
-    private val chest = wash(-60f, 0f, 0xffbd3122.toInt(), 0xfff8631d.toInt(), 0xff9b2625.toInt())
-    private val tail = wash(-70f, 0f, 0xffffad2d.toInt(), 0xffff6d1b.toInt(), 0xffc63324.toInt())
-    private val bib = wash(-88f, -48f, 0xfffff8dd.toInt(), 0xffffd6a4.toInt())
-    private val iris = wash(-9f, 9f, 0xff231525.toInt(), 0xff351926.toInt(), 0xff985032.toInt())
-    private val scarf = wash(-57f, -31f, 0xff77ece6.toInt(), 0xff10aeb7.toInt(), 0xff156681.toInt())
-    private val cream = 0xffffefce.toInt()
-    private val rim = 0xffffba49.toInt()
-    private val dark = 0xff371d2b.toInt()
-    private val white = 0xfffffff4.toInt()
-
-    private val brushTail = outline("M-12 -13 C6 -37 39 -24 62 -51 Q87 -80 105 -76 " +
-        "Q118 -77 132 -91 Q132 -67 124 -51 L130 -55 Q123 -33 102 -20 L108 -21 " +
-        "Q77 9 -12 -13 Z")
-    private val tip = outline("M77 -65 Q91 -77 105 -76 Q118 -77 132 -91 Q132 -67 124 -51 " +
-        "L130 -55 Q123 -33 102 -20 L108 -21 Q101 -14 89 -11 Q98 -25 93 -41 L88 -34 Q87 -49 76 -55 L83 -55 Z")
-    private val tailLight = outline("M30 -34 Q50 -38 62 -51 Q87 -80 105 -76 Q118 -77 132 -91 " +
-        "Q126 -76 105 -73 Q87 -73 64 -47 Q52 -35 30 -34")
-    private val back = outline("M-31 -66 Q-22 -51 -35 -36 C-52 -7 -28 -2 -13 -3 L14 -3 " +
-        "Q47 -2 32 -33 Q26 -48 32 -61 Z")
-    private val breast = outline("M-18 -47 Q-15 -28 -1 -17 L0 -22 6 -13 Q22 -24 25 -45 Z")
-    private val paw = outline("M-8 -23 Q0 -17 8 -22 L8 -11 C12 -9 14 -1 7 0 H-6 Q-15 -2 -8 -12 Z")
-    private val ribbon = outline("M-23 -52 C-42 -62 -57 -41 -89 -53 L-81 -43 -93 -36 " +
-        "C-60 -25 -44 -49 -25 -36 Z")
-    private val collar = outline("M-34 -58 Q1 -49 34 -58 L33 -44 Q16 -28 -5 -31 Q-24 -35 -34 -44 Z")
-    private val badge = outline("M5 -36 L11 -31 5 -24 -1 -31 Z")
-    private val ear = outline("M-54 -98 C-61 -113 -63 -150 -57 -163 " +
-        "C-54 -171 -22 -144 -12 -121 L-20 -99 Z")
-    private val earInside = outline("M-51 -111 Q-59 -137 -54 -154 Q-37 -144 -26 -123 Z")
-    private val fluff = outline("M-50 -113 L-52 -134 -43 -128 -43 -137 -30 -124 Z")
-    private val head = outline("M-54 -92 C-48 -121 -25 -131 -6 -130 L-12 -136 Q0 -136 8 -130 " +
-        "L4 -135 Q16 -135 21 -128 Q47 -121 53 -92 L61 -84 56 -83 65 -77 " +
-        "Q43 -52 5 -48 Q-34 -49 -67 -76 L-58 -82 -63 -83 Z")
-    private val mask = outline("M-54 -92 Q-44 -81 -26 -80 Q-13 -79 -2 -84 Q6 -88 14 -84 " +
-        "Q36 -75 53 -92 L61 -84 56 -83 65 -77 Q48 -66 43 -66 L48 -66 " +
-        "Q24 -48 5 -48 Q-15 -47 -43 -64 L-37 -64 Q-56 -67 -67 -76 L-58 -82 -63 -83 Z")
-    private val glow = outline("M5 -130 Q9 -132 4 -135 Q16 -135 21 -128 Q47 -121 53 -92 " +
-        "L61 -84 49 -89 Q39 -122 5 -130")
-    private val brow = outline("M-9 -1 Q-5 -6 3 -5 Q9 -4 7 0 Q6 2 0 0 Q-6 0 -9 3 Z")
-    private val blink = outline("M-9 1 Q0 -10 9 1 Q0 -4 -9 1")
-    private val nose = outline("M-1 -79 Q5 -83 13 -79 Q15 -76 6 -71 Q-4 -75 -1 -79")
-    private val smile = outline("M-6 -70 Q1 -67 6 -72 Q12 -68 18 -71 " +
-        "Q15 -68 14 -68 C11 -58 2 -57 -2 -68 Q-5 -68 -6 -70")
-    private val tongue = outline("M1 -64 Q5 -68 11 -64 Q6 -57 1 -64")
-
-    fun paint(canvas: Frame, t: Float) = with(canvas) {
-        drawOval(-54f, -11f, 100f, 5f, ink(0x73160c26))
-        layer {
-            rotate(4f * sin(t * 3f) + 1.5f * sin(t), 12f, -18f)
-            drawPath(brushTail, shade(tail))
-            drawPath(tip, ink(cream))
-            drawPath(tailLight, ink(0xffffd378.toInt()))
-        }
-        layer {
-            rotate(6f * sin(t * 4f), -23f, -43f)
-            drawPath(ribbon, shade(scarf))
-        }
-        drawPath(back, shade(chest))
-        drawPath(breast, ink(cream))
-        for (i in -1..1 step 2) layer {
-            translate(4f + 12f * i, 0f)
-            drawPath(paw, ink(dark))
-            drawOval(-4f, -7f, 3f, -4f, ink(0xff673133.toInt()))
-        }
-        translate(0f, 1.45f * sin(4f * t))
-        drawPath(collar, shade(scarf))
-        drawPath(badge, ink(0xffffcc50.toInt()))
-        drawCircle(5f, -31f, 2f, ink(white))
-        rotate(3f * sin(2 * t) - 3f, 2f, -57f)
-        val twitch = 9f * max(0f, cos(t * 8)) * max(0f, -cos(t * 2))
-        for (i in -1..1 step 2) layer {
-            scale(i.toFloat(), 1f)
-            if (i == 1) rotate(-twitch, -36f, -112f)
-            drawPath(ear, ink(rim))
-            drawPath(earInside, ink(0xff853138.toInt()))
-            drawPath(fluff, ink(0xffffa179.toInt()))
-        }
-        drawPath(head, shade(fur))
-        drawPath(glow, ink(rim))
-        drawPath(mask, shade(bib))
-        val open = ((abs(cos(1.5f * t)) - .035f) * 9f).coerceIn(0f, 1f)
-        for (i in -1..1 step 2) layer {
-            translate(5f + 23f * i, -94f)
-            layer {
-                scale(-i.toFloat(), 1f)
-                translate(0f, -14f)
-                drawPath(brow, ink(cream))
-            }
-            if (open <= .15f) {
-                drawPath(blink, ink(dark))
-            } else {
-                scale(1f, open)
-                drawOval(-8f, -10f, 8f, 10f, shade(iris))
-                drawCircle(1f + sin(t), -1f, 6f, ink(0xff211729.toInt()))
-                drawCircle(3f, -5f, 3.1f, ink(white))
-                drawCircle(-3f, 3f, 1.55f, ink(cream))
-            }
-        }
-        drawPath(smile, ink(dark))
-        drawPath(tongue, ink(0xfff97269.toInt()))
-        drawPath(nose, ink(dark))
-        drawOval(5f, -79f, 10f, -77f, ink(0xffad6460.toInt()))
-        for (i in -1..1 step 2) {
-            drawCircle(5f + i * 18f, -72f, 1.4f, ink(0xffcf7960.toInt()))
-            drawCircle(5f + i * 23f, -74f, 1.1f, ink(0xffcf7960.toInt()))
-        }
     }
 }
