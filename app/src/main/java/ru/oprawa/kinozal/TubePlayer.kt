@@ -15,7 +15,9 @@ import android.os.Build
 @Composable
 internal fun TubePlayer(
     film: Film, library: Library, close: () -> Unit, guide: () -> Unit,
-    recommendationsVisible: Boolean, openChannel: (Film) -> Unit, onPlaying: () -> Unit, switchShort: (Int) -> Boolean
+    recommendationsVisible: Boolean, openChannel: (Film) -> Unit, onPlaying: () -> Unit,
+    preview: Boolean = false, shortHome: HomeState? = null, warm: ShortWarmup? = null,
+    nextShort: Film? = null, switchTime: Long = 0L, switchShort: (Int) -> Boolean
 ) = key(film.key) {
     val audio = remember(library) { TrackPreferences(library.prefs).defaults().preferredAudio }
     val preferred = if (library.flag("directVideo",false)) TubeRoute.PREFER_DIRECT else TubeRoute.AUTO
@@ -35,7 +37,8 @@ internal fun TubePlayer(
         NativePlayer(source.film, library, close, source, { load(preferred) }, switchShort,
             recover = alternate?.let { { load(it) } }, refreshLive = renew,
             recommendationsVisible = recommendationsVisible, openChannel = openChannel,
-            onPlaying=onPlaying, guide = guide)
+            onPlaying=onPlaying, guide = guide, preview=preview, shortHome=shortHome,
+            warm=warm, nextShort=nextShort, switchTime=switchTime)
     } else {
         DisposableEffect(host) {
             host.onForeground = { visible = true }
@@ -45,7 +48,12 @@ internal fun TubePlayer(
             if (!visible || failure != null) return@LaunchedEffect
             val start = clockMs()
             try {
-                val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap,audio) }
+                val result = withTimeoutOrNull(25000) {
+                    val key = ShortSourceKey(film.id,route,library.qualityCap,audio)
+                    val prepared = if(film.short && retry == 0) warm?.take(key,start) else null
+                    if(prepared != null && !library.signedIn) report("Shorts hit id=${film.id}")
+                    prepared ?: resolveTube(film,route,key.cap,audio)
+                }
                 ensureActive()
                 if (!visible) return@LaunchedEffect
                 if (result != null) {
@@ -62,7 +70,7 @@ internal fun TubePlayer(
                     "Прямой эфир сейчас недоступен" else reason
             }
         }
-        RemoteHandler(pause = { visible = false }) { key ->
+        if(!preview) RemoteHandler(pause = { visible = false }) { key ->
             when(key) {
                 Remote.BACK -> close()
                 Remote.OK -> if (failure != null) load(preferred)
@@ -71,7 +79,8 @@ internal fun TubePlayer(
             }
         }
         Box(Modifier.fillMaxSize().background(Base)) {
-            Poster(film, Modifier.fillMaxSize(), large = true)
+            if(film.short) ShortStill(film) else Poster(film, Modifier.fillMaxSize(), large = true)
+            if(preview || film.short && failure == null) return@Box
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 Color.Black.copy(alpha=.28f),Color.Black.copy(alpha=.97f)))))
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(.83f).padding(42.dp),

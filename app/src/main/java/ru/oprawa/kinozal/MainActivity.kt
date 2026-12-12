@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
                         // the original HomeState alive so Back never loses a search or a playlist.
                         var channelPanel by remember { mutableStateOf<HomeState?>(null) }
                         var origin by remember { mutableStateOf<HomeState?>(null) }
-                        fun close() { guide = false; channelPanel = null; current = null }
+                        fun close() { channelPanel = null; guide = false; current = null }
                         fun showChannel(owner: Film) {
                             if (owner.kind != Kind.CHANNEL || !Resource(owner.kind,owner.id).valid) return
                             guide = false
@@ -127,14 +127,22 @@ class MainActivity : ComponentActivity() {
                         if(askHistory) HistoryPermission { enable ->
                             library.set("youtubeHistory",enable)
                             askHistory = false
-                        } else if (film == null) {
-                            Home(origin ?: home, library, ::switchProfile, tv) { current = it }
-                        } else key(film.key) {
-                            Playing(film, origin ?: home, library, guide, { guide = it },
-                                { guide = false; current = it }, close = ::close, openChannel = ::showChannel)
+                        } else {
+                            val active = origin ?: home
+                            val warm = rememberShortWarmup()
+                            LaunchedEffect(film?.short) { if(film?.short != true) warm.clear() }
+                            if (film == null) {
+                                if (active.area == Area.MENU && active.menu.getOrNull(active.cursor) == Page.SHORTS)
+                                    ShortsDeck(active,tv,::showChannel)
+                                else Home(active, library, ::switchProfile, tv) { current = it }
+                            } else key(film.key) {
+                                Playing(film, active, library, guide, { guide = it },
+                                    { guide = false; current = it }, close = ::close, openChannel = ::showChannel,
+                                    warm = warm)
+                            }
                             channelPanel?.let { panel ->
                                 Home(panel, library, ::switchProfile, tv) { next ->
-                                    if (next.key != film.key) {
+                                    if (next.key != film?.key) {
                                         panel.leavePlayerChannel = { origin = null }
                                         origin = panel
                                         current = next
@@ -160,7 +168,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) stopSeeking()
+        if (!hasFocus) { stopSeeking(); releaseRight(false) }
     }
 
     private fun handleRemote(event: KeyEvent): Boolean {

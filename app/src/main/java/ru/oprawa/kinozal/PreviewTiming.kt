@@ -18,6 +18,27 @@ internal fun shortsFrame(elapsed: Long, repeat: Boolean, motion: Boolean): Short
     return ShortsFrame(index,if(repeat) 0 else (index+1)%3,(tick/3500f).coerceAtMost(1f),move*move*(3-2*move))
 }
 
+internal data class ShortPanelFrame(val visible: Boolean, val okPressed: Boolean, val remaining: Int)
+
+// Use the four-second cycle of shortsFrame. A simulated OK belongs only to the
+// illustration. The two-second mode opens automatically on each new clip.
+internal fun shortPanelFrame(elapsed: Long, mode: ShortPanelMode, motion: Boolean): ShortPanelFrame {
+    val tick = if(motion) elapsed % 4000L else 0L
+    return when(mode) {
+        ShortPanelMode.ON_OK -> ShortPanelFrame(tick in 1200L..3499L, tick in 1200L..1620L, 0)
+        ShortPanelMode.TWO_SECONDS -> ShortPanelFrame(tick < SHORT_PANEL_DURATION_MS, false,
+            ((SHORT_PANEL_DURATION_MS - tick + 999L) / 1000L).toInt().coerceAtLeast(0))
+        ShortPanelMode.ALWAYS -> ShortPanelFrame(true,false,0)
+    }
+}
+
+internal fun shortMenuPlayhead(elapsed: Long, mode: ShortPreviewMode, motion: Boolean): Long? = when {
+    mode == ShortPreviewMode.OFF -> null
+    !motion -> 3000L
+    elapsed < SHORT_PREVIEW_DELAY_MS -> null
+    else -> elapsed - SHORT_PREVIEW_DELAY_MS
+}
+
 internal data class IntegrationFrame(val position: Long, val notice: Boolean)
 
 internal fun integrationFrame(elapsed: Long, mode: SkipMode, motion: Boolean): IntegrationFrame {

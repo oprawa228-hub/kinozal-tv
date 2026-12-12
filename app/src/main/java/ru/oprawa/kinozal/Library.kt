@@ -113,6 +113,15 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     val chatLeft get() = flag("chatLeft",false)
     val chatWidth get() = prefs.getInt("chatWidth",1).coerceIn(0,2)
     val shortHint get() = flag("shortHint",false)
+    val shortAhead get() = flag("shortAhead")
+    internal val shortPanel: ShortPanelMode get() {
+        revision
+        return ShortPanelMode.read(prefs.getInt("shortPanel",ShortPanelMode.ON_OK.ordinal))
+    }
+    internal val shortPreview: ShortPreviewMode get() {
+        revision
+        return ShortPreviewMode.read(prefs.getInt("shortPreview",ShortPreviewMode.MUTED.ordinal))
+    }
     val shortBoost get() = boostOptions.getOrNull(prefs.getInt("shortBoost",2)) ?: 2f
     val defaultSpeed get() = speedOptions.getOrNull(prefs.getInt("defaultSpeed",2)) ?: 1f
     val prefetchRows get() = prefs.getInt("prefetchRows",2).coerceIn(0,2)

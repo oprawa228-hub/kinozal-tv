@@ -220,7 +220,8 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
     val position = if (short || live) 0L else accountResume(length,start,percent)
     val (name, authorId, avatar, published) = author()
     return Film(id, title, name, live = live, length = length, channelId = authorId, short = short,
-        thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg", info = label("descriptionSnippet").take(1500),
+        thumb = (if (short) cover() else "").ifEmpty { "https://i.ytimg.com/vi/$id/hqdefault.jpg" },
+        info = label("descriptionSnippet").take(1500),
         authorThumb = avatar, publishedText = published, remotePosition = position)
 }
 
@@ -473,7 +474,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
     private var queueOnly = false
     private val singleRow = feed == null || feed == AccountFeed.HISTORY || feed == AccountFeed.SUBSCRIPTIONS ||
         feed == AccountFeed.LATER || feed == AccountFeed.LIKED || feed == AccountFeed.PLAYLISTS ||
-        feed == AccountFeed.CHANNELS
+        feed == AccountFeed.CHANNELS || feed == AccountFeed.SHORTS
     private var inCarousel = false
     private var channelContinuation = false
     private var carouselCount = 0
@@ -647,7 +648,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                         if (key == "horizontalListContinuation") trusted = channelContinuation
                     }
                     val short = shorts || key == "reelShelfRenderer" ||
-                        key == "richShelfRenderer" && node.string("iconType") == "SHORTS"
+                        shelf && (node.string("iconType") == "SHORTS" ||
+                            "SHORTS" in node.string("tvhtml5ShelfRendererType"))
                     // A shelf can have its own carousel continuation. Prefer the outer page cursor.
                     val outerCarousel = inCarousel
                     if (horizontal) {

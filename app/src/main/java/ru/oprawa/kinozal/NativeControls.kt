@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -76,7 +77,8 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, do
                         .background(Color(0xE617191D),CircleShape).padding(15.dp,7.dp))
             }
         }
-        NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers)
+        NativePanel.BAR -> if (s.film.short) ShortTransport(s,markers) else Transport(s,markers)
+        NativePanel.SEEK -> Transport(s, markers)
         NativePanel.MORE -> MoreButtons(s)
         NativePanel.CHAPTERS -> ChapterRibbon(s)
         NativePanel.CHOICES -> if (!dockedChoices) SelectTrack(s)
@@ -103,23 +105,118 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, do
 }
 
 @Composable
+private fun BoxScope.PlayerClock() {
+    var time by remember { mutableStateOf(LocalTime.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60000 - System.currentTimeMillis() % 60000)
+            time = LocalTime.now()
+        }
+    }
+    TransportText(time.format(remember { DateTimeFormatter.ofPattern("HH:mm") }), 19,
+        bold = true, modifier = Modifier.align(Alignment.TopEnd).padding(36.dp, 24.dp))
+}
+
+@Composable
+private fun ShortTransport(s: NativeSession, markers: List<Segment>) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val layout = shortControlLayout(maxWidth.value.toInt(),maxHeight.value.toInt())
+        val shortScreen = maxHeight < 420.dp
+        if (s.clockVisible) PlayerClock()
+        ShortCard(layout,shortScreen,s.strip,s)
+        if (s.shortHint) {
+            TransportText("Следующий ролик  ↓",14,bold=true,
+                modifier=Modifier.align(Alignment.BottomEnd).widthIn(max=layout.gutter.dp)
+                    .padding(end=if(shortScreen) 12.dp else 26.dp,bottom=if(shortScreen) 10.dp else 26.dp)
+                    .background(Color(0xE6131519),CircleShape).padding(13.dp,6.dp))
+        }
+        if (s.duration > 0) {
+            Box(Modifier.align(Alignment.BottomCenter).width(layout.frame.dp)) {
+                Timeline(s.position,s.duration,markers,null)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.ShortPlayerButtonPreview(library: Library) {
+    val strip = remember(library,library.revision,library.signedIn) {
+        val commands = listOf(if (library.signedIn) LIKE else SAVE, CHANNEL, DETAILS, COMMENTS, QUALITY, SPEED)
+        library.playerButtons().layout(commands)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val scale = (maxWidth.value / 960f).coerceIn(.1f, 1f)
+        CompositionLocalProvider(LocalDensity provides Density(density.density * scale,density.fontScale)) {
+            ShortCard(shortControlLayout(960,540),false,strip,null)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ShortCard(layout: ShortControlLayout, shortScreen: Boolean, strip: PlayerStrip, s: NativeSession?) {
+    val film = s?.byline
+    val author = film?.author ?: "Лесные истории"
+    val selected = strip.anchor(s?.command ?: PLAY)
+    val actions = strip.actions
+    val range = visibleTrackRange(actions.size,actions.indexOf(selected),layout.capacity)
+    Column(Modifier.align(Alignment.CenterEnd).padding(end=((layout.gutter-layout.card)/2).dp)
+        .width(layout.card.dp).background(Color(0xF6131519),RoundedCornerShape(19.dp))
+        .padding(vertical=if (shortScreen) 12.dp else 19.dp),
+        verticalArrangement = Arrangement.spacedBy(if (shortScreen) 8.dp else 12.dp)) {
+        if (author.isNotBlank()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                if (film != null && film.youtube) Avatar(film,26)
+                TransportText(author,14,modifier=Modifier.weight(1f))
+            }
+        }
+        TransportText(film?.title ?: "Лисёнок у озера",if(shortScreen) 17 else 20,bold=true,
+            modifier=Modifier.padding(horizontal=18.dp),lines=if (shortScreen) 3 else 4)
+        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+            if (range.first > 0) ShortChevron(false,Modifier.align(Alignment.CenterStart))
+            Row(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                for (i in range) TransportButton(s,actions[i],selected == actions[i],
+                    Modifier.size(layout.diameter.dp),compact=true)
+            }
+            if (range.last < actions.lastIndex) ShortChevron(true,Modifier.align(Alignment.CenterEnd))
+        }
+        val label = when (selected) {
+            PLAY -> if (s?.playing != false) "Пауза" else "Воспроизвести"
+            LIKE -> if (s?.shortLiked == true) "Убрать отметку" else selected.title
+            SAVE -> if (s?.saved == true) "Убрать закладку" else selected.title
+            SPEED -> "Скорость · ${speedLabel(s?.speed ?: 1f)}"
+            else -> selected.title
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            TransportText(label,14,modifier=Modifier.weight(1f))
+            if (s != null && s.duration > 0 && layout.card >= 260) {
+                TransportText("${stamp(s.position)} / ${stamp(s.duration)}",13,muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortChevron(next: Boolean, modifier: Modifier) {
+    Canvas(modifier.width(18.dp).height(16.dp)) {
+        val dx = if (next) 2.dp.toPx() else -2.dp.toPx()
+        val mid = Offset(center.x + dx,center.y)
+        for (dy in listOf(-4.dp.toPx(),4.dp.toPx())) {
+            drawLine(muted,Offset(center.x - dx,center.y + dy),mid,1.8.dp.toPx(),StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
 private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
     val seeking = s.panel == NativePanel.SEEK
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
         0f to if (seeking) Color.Transparent else Color(0x99000000),
         .26f to Color.Transparent, .46f to Color.Transparent, 1f to Color(0xFA000000)
     )))
-    if (!seeking && s.clockVisible) {
-        var time by remember { mutableStateOf(LocalTime.now()) }
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(60000 - System.currentTimeMillis() % 60000)
-                time = LocalTime.now()
-            }
-        }
-        TransportText(time.format(remember { DateTimeFormatter.ofPattern("HH:mm") }), 19,
-            bold = true, modifier = Modifier.align(Alignment.TopEnd).padding(36.dp, 24.dp))
-    }
+    if (!seeking && s.clockVisible) PlayerClock()
     Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(if(s.live && s.chatOn) 20.dp else 38.dp, 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (seeking) {
@@ -145,8 +242,6 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
                         RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
                 if (s.byline.youtube) Avatar(s.byline,30)
                 TransportText(s.byline.author,16,bold = true,modifier = Modifier.weight(1f))
-                if (s.shortHint) TransportText("Следующий ролик  ↓",14,bold = true,
-                    modifier = Modifier.background(Color(0xD91B1D1F),CircleShape).padding(13.dp,6.dp))
                 s.chapters.getOrNull(s.currentChapter())?.let {
                     TransportText("${it.title}  ↓",14,bold = true,modifier = Modifier.widthIn(max = 346.dp)
                         .background(Color(0xD91B1D1F),CircleShape).padding(13.dp,6.dp))
@@ -188,12 +283,12 @@ internal fun timelineParts(duration: Long, chapters: List<NativeChapter>, marks:
 }
 
 @Composable
-internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: String,
+internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: String?,
                       chapters: List<NativeChapter> = emptyList()) {
     val parts = remember(length,chapters,markers) { timelineParts(length,chapters,markers) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TransportText(stamp(point),14,bold = true,modifier = Modifier.widthIn(min = if (length >= 3600000) 58.dp else 39.dp))
+        if (end != null) TransportText(stamp(point),14,bold = true,modifier = Modifier.widthIn(min = if (length >= 3600000) 58.dp else 39.dp))
         Canvas(Modifier.weight(1f).height(18.dp)) {
             fun x(time: Long) = (time.toFloat() / length.coerceAtLeast(1)).coerceIn(0f,1f) * size.width
             val y = center.y
@@ -219,7 +314,7 @@ internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: St
             }
             drawCircle(progress,6.dp.toPx(),Offset(x(point),y))
         }
-        TransportText(end,14,bold = true)
+        if (end != null) TransportText(end,14,bold = true)
     }
 }
 
@@ -238,7 +333,8 @@ internal fun TransportButtons(strip: PlayerStrip, selected: NativeAction, s: Nat
 }
 
 @Composable
-private fun TransportButton(s: NativeSession?, action: NativeAction, selected: Boolean, modifier: Modifier = Modifier) {
+private fun TransportButton(s: NativeSession?, action: NativeAction, selected: Boolean,
+                            modifier: Modifier = Modifier, compact: Boolean = false) {
     val color = if (selected) ink else foreground
     val playing = s?.playing != false
     val language = s?.activeLanguage(action)
@@ -246,6 +342,7 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         CAPTIONS -> language != null && !language.off
         DIM -> s?.dim == true
         SAVE -> s?.saved == true
+        LIKE -> s?.shortLiked == true
         CHAT -> s?.chatOn == true
         else -> false
     }
@@ -253,6 +350,7 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         PLAY -> if (playing) "Пауза" else "Воспроизвести"
         CHANNEL -> "Открыть канал " + s?.byline?.author.orEmpty()
         SAVE -> if (enabled) "Убрать из сохранённых" else action.title
+        LIKE -> if (enabled) "Убрать отметку «Нравится»" else action.title
         DIM -> if (enabled) "Светлее" else "Темнее"
         CHAT -> if (enabled) "Скрыть чат" else "Показать чат"
         else -> if (language != null) "${action.title}, ${language.description}" else action.title
@@ -274,7 +372,7 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         .then(accessible).background(if (selected) foreground else Color(0xFF25272B), CircleShape),
         contentAlignment = Alignment.Center) {
         when {
-            label.isNotEmpty() -> TransportText(label, if(action == SPEED) 12 else 14,color,true)
+            !compact && label.isNotEmpty() -> TransportText(label, if(action == SPEED) 12 else 14,color,true)
             action == PLAY && !playing -> Canvas(Modifier.size(21.dp)) {
                 drawPath(Path().apply {
                     moveTo(size.width * .18f,0f)
@@ -300,6 +398,7 @@ private fun BoxScope.MoreButtons(s: NativeSession) {
         for ((index,action) in s.strip.overflow.withIndex()) {
             val text = when (action) {
                 SAVE -> if (s.saved) "Убрать из сохранённых" else action.title
+                LIKE -> if (s.shortLiked) "Убрать отметку" else action.title
                 DIM -> if (s.dim) "Светлее" else "Темнее"
                 else -> action.title
             }

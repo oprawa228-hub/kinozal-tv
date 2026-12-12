@@ -30,6 +30,22 @@ internal fun PlayerGlyph(action: NativeAction, tint: Color, modifier: Modifier) 
             scale(scale,scale,Offset.Zero)
         }) {
             when (action) {
+                LIKE -> {
+                    drawRoundRect(tint,Offset(2f,10f),Size(4f,11f),CornerRadius(1f),style=pen)
+                    drawPath(Path().apply {
+                        moveTo(6f,11f)
+                        lineTo(9f,8f)
+                        lineTo(11.5f,2.5f)
+                        cubicTo(14.5f,2.5f,15f,4.7f,14.2f,7.2f)
+                        lineTo(13.7f,9f)
+                        lineTo(19.2f,9f)
+                        quadraticTo(22.5f,9f,21.7f,12.2f)
+                        lineTo(20f,18.9f)
+                        quadraticTo(19.4f,21f,17.4f,21f)
+                        lineTo(10f,21f)
+                        lineTo(6f,20f)
+                    }, tint, style = pen)
+                }
                 CHANNEL -> {
                     drawCircle(tint, 4.1f, Offset(12f,7.3f), style = pen)
                     drawPath(Path().apply {

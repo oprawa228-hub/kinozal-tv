@@ -197,7 +197,9 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
         h.accountError = ""
         h.busy = false
         h.pagingFailure = null
-        if(section == null && owner == null) return@LaunchedEffect
+        // The short queue stays mounted while playback replaces the catalogue.
+        // A second first-page request here would overwrite its position on Back.
+        if(section == AccountFeed.SHORTS || section == null && owner == null) return@LaunchedEffect
         if(section == AccountFeed.HOME && h.hasHero && h.area == Area.WALL) return@LaunchedEffect
         if(h.page == Page.SUBS && owner != null && Resource(Kind.CHANNEL,owner.id).valid) {
             if(h.area == Area.GRID && !h.fetched[group].isNullOrEmpty()) return@LaunchedEffect
@@ -241,7 +243,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     val cursor = h.continuations[group]
     val atEnd = needNextPage(h.area,group == "HOME",data.size,h.index(data))
     LaunchedEffect(h,group,cursor,atEnd,h.busy,h.pagingFailure,retry,move) {
-        if(h.inChannel || h.busy || !atEnd || cursor == null || h.failure || h.pagingFailure == group) return@LaunchedEffect
+        if(section == AccountFeed.SHORTS || h.inChannel || h.busy || !atEnd || cursor == null || h.failure || h.pagingFailure == group) return@LaunchedEffect
         try {
             val existing = if(group == "HOME") h.online else h.fetched[group].orEmpty()
             val result = loadPage(cursor,existing.mapTo(hashSetOf()) { it.key })

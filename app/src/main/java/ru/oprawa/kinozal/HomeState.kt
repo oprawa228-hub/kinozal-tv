@@ -64,6 +64,7 @@ data class Location(val page: Page,val area: Area,val cursor: Int)
 data class Popup(val film: Film, val extra: Boolean = false, val index: Int = 0, val why: Boolean = false)
 class HomeState(val lib: Library) {
     val connected = lib.signedIn
+    internal val shortFeed = ShortFeedState()
     val shelvesShown get() = if(connected) accountShelves else shelves
     var beforeAccount by mutableStateOf(Area.MENU)
     fun account() { beforeAccount = area; area = Area.ACCOUNT }
@@ -173,7 +174,7 @@ class HomeState(val lib: Library) {
         Page.SUBS, Page.COLLECTION -> if(inChannel) channelScreen.active?.items.orEmpty().let {
             if(oldest) it.asReversed() else it
         } else fetched[group].orEmpty()
-        Page.SHORTS -> if(connected) fetched["SHORTS"].orEmpty() else online.filter { it.short }
+        Page.SHORTS -> fetched["SHORTS"].orEmpty()
         Page.TEST -> playerChecks
         else -> picks()
     }

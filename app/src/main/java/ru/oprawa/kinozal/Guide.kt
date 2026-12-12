@@ -20,13 +20,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show: (Boolean) -> Unit,
-            play: (Film) -> Unit, close: () -> Unit, openChannel: (Film) -> Unit) {
+internal fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show: (Boolean) -> Unit,
+            play: (Film) -> Unit, close: () -> Unit, openChannel: (Film) -> Unit, warm: ShortWarmup) {
     val related = remember(home,film.key) { RelatedState() }
     val tv = LocalTvAccount.current
     // Warm up only after sustained playback. If the panel opens earlier it joins
     // this same request. Never re-rank visible suggestions on a later response.
-    if(film.youtube) {
+    if(film.youtube && !film.short) {
         val opened by rememberUpdatedState(guide)
         LaunchedEffect(related) {
             snapshotFlow { opened || related.started }.first { it }
@@ -46,21 +46,15 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
                         Area.WITHIN -> home.within.results
                         else -> home.grid()
                     }
-                    if(film.short) (current + home.online + film).filter { it.short }.distinctBy { it.id } else emptyList()
-                }
-                val nextPoster = if (film.short && library.flag("shortAhead") && !guide)
-                    shorts.getOrNull(shorts.indexOfFirst { it.key == film.key } + 1) else null
-                LaunchedEffect(nextPoster?.key) {
-                    if(nextPoster != null) {
-                        kotlinx.coroutines.delay(430)
-                        prefetchPoster(nextPoster)
-                    }
+                    if(film.short) (current + film).filter { it.short && !it.live && it.kind == Kind.VIDEO }.distinctBy { it.id } else emptyList()
                 }
                 TubePlayer(film,library,close,{show(true)},guide,openChannel=openChannel,
-                    onPlaying={ related.started = true }) { delta ->
+                    onPlaying={ related.started = true }, shortHome=home, warm=warm,
+                    nextShort=shortNeighbor(shorts,film.id,1)) { delta ->
                     val index = shorts.indexOfFirst { it.key == film.key }
                     val next = shorts.getOrNull(index + delta)
                     if (next != null) {
+                        if(delta < 0) warm.clear()
                         val search = when(home.area) {
                             Area.SEARCH -> home.search
                             Area.WITHIN -> home.within

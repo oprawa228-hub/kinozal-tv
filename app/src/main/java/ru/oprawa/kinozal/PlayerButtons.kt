@@ -53,7 +53,7 @@ internal data class PlayerButtons private constructor(
     fun layout(available: Collection<NativeAction>, widthDp: Int = 884): PlayerStrip {
         val enabled = order.filter { it in available && it !in hidden }
         val left = enabled.filter { it in leftSlots }.toMutableList()
-        left.addAll(listOf(COMMENTS, CHAT).filter { it in available })
+        left.addAll(listOf(LIKE, COMMENTS, CHAT).filter { it in available })
         val right = enabled.filter { it in rightSlots }.toMutableList()
         if (QUALITY in available) right.add(0, QUALITY)
         right.add(SETTINGS)

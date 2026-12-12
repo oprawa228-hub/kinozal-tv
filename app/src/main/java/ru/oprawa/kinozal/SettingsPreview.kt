@@ -9,6 +9,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -21,7 +23,7 @@ import ru.oprawa.kinozal.Setting.*
 internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, channel: String?): Film? {
     return when (item) {
         ACCOUNT, PROFILE, ABOUT, UPDATE, INDEX, CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH,
-        SKIP, MARKS, REPEAT, AHEAD -> null
+        SKIP, MARKS, REPEAT, SHORT_PANEL, SHORT_PREVIEW, AHEAD, HINT, BOOST -> null
         RESUME, RECORD -> selected
         CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
         TIMEOUT, QUALITY, CAPTION_SIZE, DIRECT -> videos.firstOrNull { !it.live && !it.short }
@@ -41,7 +43,7 @@ private fun SettingsGroup.explanation(signed: Boolean) = when(this) {
     SettingsGroup.PLAYER -> "Выберите кнопки под шкалой, язык, качество, скорость и время показа панели."
     SettingsGroup.READING -> "Настройте текст, аватары и порядок комментариев. Видео можно ставить на паузу на время чтения."
     SettingsGroup.LIVE -> "Выберите, с какой стороны открыть чат, сколько места ему отдать и как показывать сообщения."
-    SettingsGroup.SHORTS -> "Что делать после окончания ролика и как ускорять видео с пульта."
+    SettingsGroup.SHORTS -> "Просмотр в меню, панель плеера, ускорение и переход к следующему ролику."
     SettingsGroup.SPONSOR -> "Пропуск рекламных интеграций по разметке зрителей. Работает в записях, если для них есть метки."
     SettingsGroup.EXTRA -> "Буфер видео, способ подключения, поиск, сведения о приложении и обновления."
     SettingsGroup.ACCOUNT -> if(signed) "Выбор канала, история просмотров, поиск и управление входом." else
@@ -90,7 +92,20 @@ private fun Setting.description(lib: Library, option: Int): String = when(this) 
         else -> "Показывать аватары рядом с сообщениями зрителей."
     }
     REPEAT -> if(option == 1) "После окончания этот же ролик начнётся сначала." else "После окончания начнётся следующий доступный ролик."
-    AHEAD -> "Загружать обложку следующего Shorts заранее. Само видео и звук запустятся только при переходе."
+    SHORT_PANEL -> when(ShortPanelMode.read(option)) {
+        ShortPanelMode.ON_OK -> "Ролик открывается без панели. Нажмите OK, чтобы увидеть кнопки."
+        ShortPanelMode.TWO_SECONDS -> "В начале каждого ролика покажем кнопки на две секунды. Нажмите OK, чтобы вернуть панель."
+        ShortPanelMode.ALWAYS -> "Панель остаётся на экране. Стрелки ← → выбирают действие, ↑ ↓ переключают ролики."
+    }
+    SHORT_PREVIEW -> if(!lib.flag(Page.SHORTS.name))
+        "Показан пример для скрытого раздела. Чтобы вернуть Shorts, откройте «Главная и меню» → «Разделы меню»."
+    else when(ShortPreviewMode.read(option)) {
+        ShortPreviewMode.OFF -> "В меню ролик не запускается. Нажмите OK или → для просмотра."
+        ShortPreviewMode.MUTED -> "В меню ролик начнётся без звука. Нажмите OK или →, чтобы продолжить со звуком."
+        ShortPreviewMode.SOUND -> "Если задержаться на Shorts, ролик начнётся со звуком. OK или → откроет его на весь экран."
+    }
+    AHEAD -> if(lib.shortAhead) "Заранее получить обложку и ссылку на следующий ролик. Это расходует немного больше трафика."
+        else "Получать обложку и ссылку только при переходе. Следующий ролик может открываться дольше."
     BOOST -> if(option==0) "Удержание → не ускоряет Shorts." else "Удерживайте → для ускорения. Отпустите, чтобы вернуть обычную скорость."
     HINT -> "Подсказка на панели Shorts напоминает, как перейти к следующему ролику."
     SKIP -> when(SkipMode.entries[option]) {
@@ -160,8 +175,13 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
                                       identity: AccountIdentity?,loading: Boolean) {
     val motion = lib.flag("motion")
     val stopped = item == READ_PAUSE && lib.flag("pauseOnRead",false)
-    val tick = key(item,if(item==TIMEOUT || item==SKIP || item==REPEAT || item==BOOST) option else 0) {
-        previewElapsed(motion && !stopped && item != PREFETCH)
+    val restart = when(item) {
+        TIMEOUT, SKIP, REPEAT, BOOST, SHORT_PREVIEW, SHORT_PANEL -> option
+        else -> 0
+    }
+    val tick = key(item,restart) {
+        val still = item == SHORT_PREVIEW && ShortPreviewMode.read(option) == ShortPreviewMode.OFF
+        previewElapsed(motion && !stopped && item != PREFETCH && !still)
     }
     val phase = previewPlayhead(tick)
     when(item) {
@@ -182,6 +202,8 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
             }
         }
         REPEAT,AHEAD,HINT,BOOST -> ShortsSample(lib,item,option,tick,motion)
+        SHORT_PANEL -> ShortPanelSample(lib,ShortPanelMode.read(option),tick,motion)
+        SHORT_PREVIEW -> ShortMenuSample(lib,ShortPreviewMode.read(option),tick,motion)
         BUTTONS,QUALITY,SPEED,TIMEOUT,SKIP,MARKS,RESUME,CAPTION_SIZE,SOUND,SUBTITLES ->
             PlayerSample(lib,item,option,tick,motion,value)
         else -> {
@@ -217,6 +239,65 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
                     Label("GitHub Releases   ·   "+BuildConfig.VERSION_NAME,15)
                 }
                 else -> DataSample(lib,item,value,option,phase)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ShortPanelSample(lib: Library, mode: ShortPanelMode, tick: Long, motion: Boolean) {
+    ShortsSample(lib,SHORT_PANEL,mode.ordinal,tick,motion)
+    val frame = shortPanelFrame(tick,mode,motion)
+    if(mode == ShortPanelMode.ON_OK) {
+        Label("OK",16,if(frame.okPressed) Base else White,true,
+            modifier=Modifier.align(Alignment.CenterStart).padding(start=48.dp)
+                .background(if(frame.okPressed) White else Panel, CircleShape).padding(14.dp,10.dp))
+    }
+    if(!frame.visible) return
+    if(frame.remaining > 0) Label("${frame.remaining} с",16,bold=true,
+        modifier=Modifier.align(Alignment.TopStart).padding(16.dp).background(Panel,CircleShape).padding(12.dp,7.dp))
+    ShortPlayerButtonPreview(lib)
+}
+
+@Composable
+private fun ShortMenuSample(lib: Library, mode: ShortPreviewMode, tick: Long, motion: Boolean) {
+    val position = shortMenuPlayhead(tick,mode,motion)
+    val pages = remember(lib,lib.revision) {
+        (lib.sections().filterNot { it == Page.TEST } + Page.SHORTS).distinct()
+    }
+    Row(Modifier.fillMaxSize()) {
+        Column(Modifier.width(172.dp).fillMaxHeight().background(Base).padding(9.dp),
+            verticalArrangement=Arrangement.Center) {
+            for(page in pages) {
+                val selected = page == Page.SHORTS
+                val tint = if(selected) Base else Muted
+                Row(Modifier.fillMaxWidth().height(38.dp).background(if(selected) White else Color.Transparent,Corner),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.width(34.dp),contentAlignment=Alignment.Center) { Glyph(page,tint) }
+                    Label(page.title,14,tint,selected)
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {
+            PreviewScene(.3f,1,Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Base.copy(.85f)))
+            Box(Modifier.fillMaxHeight().aspectRatio(9f/16)) {
+                PreviewScene(previewPlayhead(position ?: 0L),0,Modifier.fillMaxSize())
+                if(position != null) Meter(previewPlayhead(position),Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth().height(4.dp))
+            }
+            if(position != null) {
+                val muted = mode == ShortPreviewMode.MUTED
+                PlayerGlyph(NativeAction.AUDIO,White,Modifier.align(Alignment.TopEnd).padding(13.dp)
+                    .background(Base.copy(.85f),CircleShape).padding(10.dp).size(24.dp).drawWithContent {
+                        drawContent()
+                        if(muted) {
+                            val a = Offset.Zero
+                            val b = Offset(size.width,size.height)
+                            drawLine(Base,a,b,5.dp.toPx(),StrokeCap.Round)
+                            drawLine(White,a,b,2.dp.toPx(),StrokeCap.Round)
+                        }
+                    })
             }
         }
     }

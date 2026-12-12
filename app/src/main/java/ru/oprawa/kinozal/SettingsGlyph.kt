@@ -52,6 +52,8 @@ private fun glyphShape(item: Setting?, group: SettingsGroup?): String {
         RANK -> "M3 6 H14 M3 12 H11 M3 18 H8 M18 5 V19 M14 15 L18 19 L22 15"
         BUTTONS -> sliders
         HINT -> "M12 3 V20 M4 12 L12 20 L20 12"
+        SHORT_PANEL -> "M2 5 H22 V19 H2 Z M6 15 H8 M11 15 H13 M16 15 H18"
+        SHORT_PREVIEW -> "M2 4 H22 V20 H2 Z M8 4 V20 M4.5 9 H5.5 M4.5 12 H5.5 M13 9 L17 12 L13 15 Z"
         QUALITY -> screen
         REPEAT -> "M3 11 V9 Q3 6 6 6 H21 M17 2 L21 6 L17 10 M21 13 V15 Q21 18 18 18 H3 M7 14 L3 18 L7 22"
         DIRECT -> "M5 10 L12 3 L15 6 M9 9 L15 15 M19 14 L12 21 L9 18 M6 12 L3 15 M18 12 L21 9"

@@ -19,7 +19,7 @@ internal enum class Setting(val title: String, val toggle: String? = null, val d
     READ_SIZE("Текст для чтения"), READ_AVATARS("Аватары","discussionAvatars"), RANK("Порядок"), READ_PAUSE("Пауза при чтении","pauseOnRead",false),
     CHAT("Показывать чат","chatVisible",false), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары","chatAvatars"),
     CHAT_SIDE("Сторона чата"), CHAT_WIDTH("Ширина чата"),
-    REPEAT("После окончания"), AHEAD("Загружать обложку","shortAhead"),
+    REPEAT("После окончания"), SHORT_PANEL("Панель"), SHORT_PREVIEW("В меню"), AHEAD("Предзагрузка","shortAhead"),
     BOOST("Удержание →"), HINT("Подсказка о смене","shortHint",false),
     SKIP("Пропуск интеграций"), MARKS("Метки на шкале","marks",false),
     PROFILE("Локальные данные"), INDEX("Расширенный поиск"), RECORD("История просмотров","record"),
@@ -32,7 +32,7 @@ internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     PLAYER("Плеер", BUTTONS, QUALITY, SPEED, RESUME, TIMEOUT, SOUND, SUBTITLES, CAPTION_SIZE),
     READING("Чтение", READ_SIZE, READ_AVATARS, RANK, READ_PAUSE),
     LIVE("Трансляции", CHAT, CHAT_SIDE, CHAT_WIDTH, CHAT_SIZE, CHAT_ICONS),
-    SHORTS("Shorts", REPEAT, HINT, BOOST, AHEAD),
+    SHORTS("Shorts", REPEAT, SHORT_PANEL, SHORT_PREVIEW, HINT, BOOST, AHEAD),
     SPONSOR("SponsorBlock", SKIP, MARKS),
     ACCOUNT(Setting.ACCOUNT.title, Setting.ACCOUNT),
     EXTRA("Дополнительно", BUFFER, DIRECT, INDEX, PROFILE, RECORD, SAVE_SEARCH, CLEAR_VIEWS, CLEAR_SEARCH, ABOUT, UPDATE)
@@ -90,6 +90,8 @@ internal fun Setting.options(current: String? = null): List<String> = when(this)
     SOUND, SUBTITLES -> languageChoices(this == SUBTITLES,current).map { it.name }
     RANK -> listOf("По дате","Порядок YouTube")
     REPEAT -> listOf("Следующий","Повтор")
+    SHORT_PANEL -> ShortPanelMode.entries.map { it.label }
+    SHORT_PREVIEW -> ShortPreviewMode.entries.map { it.label }
     BOOST -> boostOptions.map(::speedLabel)
     SPEED -> speedOptions.map(::speedLabel)
     PREFETCH -> listOf("Выкл.","Один ряд","Два ряда")
@@ -123,6 +125,8 @@ internal fun Setting.selection(library: Library): Int = when(this) {
     CAPTION_SIZE -> library.captionSize
     RANK -> if(library.flag("rankComments",false)) 1 else 0
     REPEAT -> if(library.flag("shortRepeat",false)) 1 else 0
+    SHORT_PANEL -> library.shortPanel.ordinal
+    SHORT_PREVIEW -> library.shortPreview.ordinal
     BUFFER -> library.bufferMode
     SKIP -> library.mode.ordinal
     SOUND, SUBTITLES -> language(library).let { tag -> languageChoices(this==SUBTITLES,tag).indexOfFirst { it.tag == tag } }
@@ -157,6 +161,8 @@ internal fun Setting.choice(cursor: Int, current: String?): Pair<String,Any?>? =
     READ_SIZE -> "readingSize" to cursor
     RANK -> "rankComments" to (cursor == 1)
     REPEAT -> "shortRepeat" to (cursor == 1)
+    SHORT_PANEL -> "shortPanel" to cursor
+    SHORT_PREVIEW -> "shortPreview" to cursor
     SPEED -> "defaultSpeed" to cursor
     BOOST -> "shortBoost" to cursor
     BUFFER -> "bufferMode" to cursor

@@ -11,7 +11,7 @@ internal enum class NativeAction(val title: String, val type: Int = C.TRACK_TYPE
     SAVE("Сохранить"), CHANNEL("Канал"), DETAILS("Описание"), COMMENTS("Комментарии"), DIM("Затемнение"), EDGE("К эфиру"), CHAT("Чат"), PLAY("Воспроизведение"),
     QUALITY("Качество", C.TRACK_TYPE_VIDEO), SPEED("Скорость"),
     CAPTIONS("Субтитры", C.TRACK_TYPE_TEXT), AUDIO("Звук", C.TRACK_TYPE_AUDIO),
-    SETTINGS("Настройки"), MORE("Ещё")
+    SETTINGS("Настройки"), MORE("Ещё"), LIKE("Нравится")
 }
 
 internal data class NativeOption(
