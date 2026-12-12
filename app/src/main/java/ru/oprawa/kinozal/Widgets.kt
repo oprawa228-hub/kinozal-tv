@@ -171,13 +171,12 @@ fun VideoCard(f: Film, focus: Boolean, lib: Library, modifier: Modifier, compact
     }
 }
 
+internal fun Film.portrait(): Film = if(kind == Kind.CHANNEL || !youtube) this
+    else channel() ?: Film("",author,author,kind=Kind.CHANNEL,thumb=authorThumb)
+
 @Composable
 fun Avatar(film: Film, diameter: Int = 26) {
-    val portrait = when {
-        film.kind == Kind.CHANNEL || !film.youtube -> film
-        else -> film.channel() ?: Film("",film.author,film.author,kind=Kind.CHANNEL,thumb=film.authorThumb)
-    }
-    Poster(portrait,Modifier.size(diameter.dp).clip(CircleShape))
+    Poster(film.portrait(),Modifier.size(diameter.dp).clip(CircleShape))
 }
 
 @Composable

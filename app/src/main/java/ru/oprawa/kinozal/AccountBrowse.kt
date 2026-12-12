@@ -153,7 +153,31 @@ private fun JSONObject.author(): Attribution {
     val name = bylines.map { it.label() }.firstOrNull { it.isNotBlank() } ?: first
     val id = sequenceOf(string("channelId"), channel.command().browseId())
         .firstOrNull { it.valid(Kind.CHANNEL) }.orEmpty()
+    // A joint upload can put both authors in a sheet attached to the byline.
+    // Accept only its leading named collaborator, never traverse card menus.
+    val collaborator = tv.firstOrNull().children("runs").firstOrNull()?.command()
+        .part("showSheetCommand","panelLoadingStrategy","inlineContent","sheetViewModel","content","listViewModel")
+        .children("listItems").firstOrNull().part("listItemViewModel")
+    if (collaborator != null) {
+        val owner = collaborator.command().browseId()
+        val label = collaborator.label("title").normalized()
+        if (owner.valid(Kind.CHANNEL) && (id.isEmpty() || id == owner) && label.isNotEmpty() &&
+            (name == label || name.startsWith("$label ") || name.startsWith("$label,"))) {
+            val photo = collaborator.part("leadingAccessory","avatarViewModel","image").art()
+            return Attribution(name.take(200), owner, avatar.ifEmpty { photo }, published)
+        }
+    }
     return Attribution(name.take(200), id, avatar, published)
+}
+
+internal fun accountResume(length: Long, seconds: Long?, percent: Int?): Long {
+    if(length <= 0 || percent == 100) return 0
+    val position = when {
+        seconds != null && seconds in 0..36000000 -> seconds * 1000L
+        percent != null && percent in 1..99 -> length * percent / 100
+        else -> return 0
+    }
+    return resumePoint(position,length,false)
 }
 
 private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
@@ -188,10 +212,16 @@ private fun JSONObject.video(renderer: String, shortsShelf: Boolean): Film? {
         sequenceOf(label("lengthText"), metadata().label("lengthText")) +
             overlays.asSequence().map { it.label("text") } + flags.asSequence().map { it.label("text") }
         ).map(::publicDuration).firstOrNull { it > 0 } ?: 0L
+    val endpoint = command.part("watchEndpoint")
+    val start = endpoint?.takeIf { it.string("videoId") == id }?.opt("startTimeSeconds")?.toString()?.toLongOrNull()
+    val percent = (children("thumbnailOverlays") + header.children("thumbnailOverlays")).take(20)
+        .mapNotNull { it.part("thumbnailOverlayResumePlaybackRenderer")?.optInt("percentDurationWatched",-1) }
+        .firstOrNull { it in 0..100 }
+    val position = if (short || live) 0L else accountResume(length,start,percent)
     val (name, authorId, avatar, published) = author()
     return Film(id, title, name, live = live, length = length, channelId = authorId, short = short,
         thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg", info = label("descriptionSnippet").take(1500),
-        authorThumb = avatar, publishedText = published)
+        authorThumb = avatar, publishedText = published, remotePosition = position)
 }
 
 private fun JSONObject.playlist(): Film? {
@@ -591,6 +621,11 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     val horizontal = key == "horizontalListRenderer" || key == "horizontalListContinuation"
                     var trusted = channelList
                     val shelfHeader = node.part("headerRenderer","shelfHeaderRenderer")
+                    // A recommendation below an empty history is not proof of a watch.
+                    if(feed == AccountFeed.HISTORY && (shelf || key == "gridRenderer")) {
+                        val scope = node.destinationId()
+                        if(node.suggested() || scope.startsWith("FE") && scope != feed.destination) continue
+                    }
                     if (feed == AccountFeed.SUBSCRIPTIONS && (shelf || key == "gridRenderer" || key == "reelShelfRenderer")) {
                         val scope = node.destinationId()
                         val title = node.label("title").ifEmpty { shelfHeader.label("title") }.lowercase().trim()

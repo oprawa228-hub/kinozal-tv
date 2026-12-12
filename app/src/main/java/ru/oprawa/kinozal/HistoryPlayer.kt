@@ -5,7 +5,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.io.IOException
 
-internal val tvVersionPattern = Regex("""7\.[0-9]{8}\.[0-9]{2}\.[0-9]{2}""")
+// TV browse and player metadata are separate API surfaces. Some current TV player
+// versions return a reload screen even for playable videos, without a watch-time URL.
+internal const val HISTORY_TV_VERSION = "5.20260901"
+internal const val HISTORY_TV_AGENT = "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1"
+internal val tvVersionPattern = Regex("""(?:7\.[0-9]{8}\.[0-9]{2}\.[0-9]{2}|5\.20260901)""")
 internal val webVersionPattern = Regex("""2\.[0-9]{8}\.[0-9]{2}\.[0-9]{2}""")
 private val webVersion = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"(2\.[0-9]{8}\.[0-9]{2}\.[0-9]{2})"""")
 private val webStamp = Regex(""""STS"\s*:\s*([0-9]{4,6})\b""")
@@ -79,6 +83,7 @@ internal fun historyBody(id: String, cpn: String, client: TvPlaybackConfig, visi
     require(Resource(Kind.VIDEO,id).valid && Regex("[a-zA-Z0-9_-]{16}").matches(cpn))
     val body = accountBody(JSONObject().put("videoId",id).put("cpn",cpn),client.web)
     val tv = body.getJSONObject("context").getJSONObject("client").put("clientVersion",client.version)
+    if(client.version == HISTORY_TV_VERSION) tv.put("userAgent",HISTORY_TV_AGENT)
     if(visitor != null && !client.web) tv.put("visitorData",visitor)
     val context = JSONObject().put("html5Preference","HTML5_PREF_WANTS")
     client.timestamp?.let { context.put("signatureTimestamp",it) }

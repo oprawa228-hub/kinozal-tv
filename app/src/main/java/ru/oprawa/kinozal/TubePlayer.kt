@@ -15,8 +15,9 @@ import android.os.Build
 @Composable
 internal fun TubePlayer(
     film: Film, library: Library, close: () -> Unit, guide: () -> Unit,
-    recommendationsVisible: Boolean, switchShort: (Int) -> Boolean
+    recommendationsVisible: Boolean, openChannel: (Film) -> Unit, onPlaying: () -> Unit, switchShort: (Int) -> Boolean
 ) = key(film.key) {
+    val audio = remember(library) { TrackPreferences(library.prefs).defaults().preferredAudio }
     val preferred = if (library.flag("directVideo",false)) TubeRoute.PREFER_DIRECT else TubeRoute.AUTO
     var route by remember { mutableStateOf(preferred) }
     var resolved by remember { mutableStateOf<TubePlayback?>(null) }
@@ -29,11 +30,12 @@ internal fun TubePlayer(
     if (source != null) {
         val alternate = source.transport.recovery
         val renew: (suspend () -> LiveSource)? = if (source.transport.hls != null) {
-            { renewLive(source.film.id) { resolveTube(film,TubeRoute.AUTO,library.qualityCap) } }
+            { renewLive(source.film.id) { resolveTube(film,TubeRoute.AUTO,library.qualityCap,audio) } }
         } else null
         NativePlayer(source.film, library, close, source, { load(preferred) }, switchShort,
             recover = alternate?.let { { load(it) } }, refreshLive = renew,
-            recommendationsVisible = recommendationsVisible, guide = guide)
+            recommendationsVisible = recommendationsVisible, openChannel = openChannel,
+            onPlaying=onPlaying, guide = guide)
     } else {
         DisposableEffect(host) {
             host.onForeground = { visible = true }
@@ -43,7 +45,7 @@ internal fun TubePlayer(
             if (!visible || failure != null) return@LaunchedEffect
             val start = clockMs()
             try {
-                val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap) }
+                val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap,audio) }
                 ensureActive()
                 if (!visible) return@LaunchedEffect
                 if (result != null) {

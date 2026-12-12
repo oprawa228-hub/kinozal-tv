@@ -12,7 +12,9 @@ data class Film(
     val youtube: Boolean = true, val length: Long = 0, val thumb: String = "",
     val channelId: String = "", val kind: Kind = Kind.VIDEO, val info: String = "",
     val published: Long = 0, val short: Boolean = false, val stream: String = "",
-    val authorThumb: String = "", val publishedText: String = ""
+    val authorThumb: String = "", val publishedText: String = "",
+    // Supplied by YouTube. Never serialized as guest progress.
+    val remotePosition: Long = 0
 ) {
     val key get() = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
     fun channel(): Film? = when {
@@ -147,7 +149,12 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
         prefs.edit().remove("pos/" + film.key).remove("len/" + film.key).apply()
         revision++
     }
-    fun start(film: Film): Long = if (film.live || !resume || !flag("record")) 0 else prefs.getLong("pos/" + film.key,0)
+    fun start(film: Film): Long = when {
+        film.live || !resume -> 0
+        signedIn -> resumePoint(film.remotePosition,film.length,false)
+        !flag("record") -> 0
+        else -> prefs.getLong("pos/" + film.key,0)
+    }
     fun duration(film: Film) = if(signedIn) film.length else prefs.getLong("len/" + film.key,film.length)
     fun save(film: Film, pos: Long, length: Long, ended: Boolean = false) {
         if (film.live || length <= 0 || pos < 0 || !resume || !flag("record")) return

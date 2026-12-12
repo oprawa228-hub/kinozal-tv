@@ -59,11 +59,13 @@ class TubeAlternativesTest {
 
     private fun audio(
         link: String = sound, type: AudioTrackType? = null, format: MediaFormat = MediaFormat.M4A,
-        bitrate: Int = 128, url: Boolean = true, delivery: DeliveryMethod = DeliveryMethod.PROGRESSIVE_HTTP
+        bitrate: Int = 128, url: Boolean = true, delivery: DeliveryMethod = DeliveryMethod.PROGRESSIVE_HTTP,
+        language: String? = null
     ): AudioStream {
         val builder = AudioStream.Builder().setId("track").setContent(link, url)
             .setDeliveryMethod(delivery).setMediaFormat(format).setAverageBitrate(bitrate)
         if (type != null) builder.setAudioTrackType(type)
+        if (language != null) builder.setAudioLocale(java.util.Locale.forLanguageTag(language))
         return builder.build()
     }
 
@@ -112,6 +114,24 @@ class TubeAlternativesTest {
         ))
         assertEquals(listOf(picture, vp9, high), rows.map { it.url })
         assertEquals(listOf(sound, opus, opus), rows.map { it.audioUrl })
+    }
+
+    @Test fun aKnownRussianDubWinsOverUnspecifiedMuxedAudioUnlessTheViewerChoseAnotherLanguage() {
+        val voice = base + "141"
+        val audioDescription = base + "139"
+        val page = source(
+            complete = { listOf(video()) },
+            pictures = { listOf(video(picture,true,"720p")) },
+            sounds = { listOf(
+                audio(sound,AudioTrackType.ORIGINAL,language="en"),
+                audio(audioDescription,AudioTrackType.DESCRIPTIVE,language="ru"),
+                audio(voice,AudioTrackType.DUBBED,language="ru-RU")
+            ) }
+        )
+        assertEquals(voice,tubeAlternatives(page).first().audioUrl)
+        assertEquals(sound,tubeAlternatives(page,"en").first().audioUrl)
+        assertEquals(direct,tubeAlternatives(page,"ja").first().url)
+        assertEquals(sound,tubeAlternatives(page,"ja").last().audioUrl)
     }
 
     @Test fun rejectsOtfPlaylistsPartialResponsesAndForeignHosts() {

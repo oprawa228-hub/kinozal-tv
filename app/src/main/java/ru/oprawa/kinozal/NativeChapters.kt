@@ -40,6 +40,14 @@ internal fun parseChapters(description: String, duration: Long): List<NativeChap
     return result.takeIf { it.size > 1 && it.first().start == 0L } ?: emptyList()
 }
 
+internal fun descriptionForReading(title: String, description: String, chapters: List<NativeChapter>): String {
+    val body = description.trim().lineSequence().dropWhile { it.trim().equals(title.trim(),ignoreCase = true) }
+        .joinToString("\n").trim()
+    if (chapters.isEmpty() || parseChapters(body,Long.MAX_VALUE).isNotEmpty()) return body
+    val list = chapters.joinToString("\n") { "${stamp(it.start)}   ${it.title}" }
+    return listOf(body,list).filter(String::isNotEmpty).joinToString("\n\n")
+}
+
 internal suspend fun peerDescription(id: String): String = withContext(Dispatchers.IO) {
     try {
         val json = getTILvids("/api/v1/videos/$id")?.let(::JSONObject)

@@ -54,6 +54,11 @@ internal fun subscriptionRows(items: List<Film>, loaded: Int): List<String> = bu
     add("+")
 }
 
+internal fun moveSubscription(rows: List<String>, current: String, delta: Int): String {
+    val index = rows.indexOf(current).coerceAtLeast(0)
+    return rows.getOrNull((index + delta).coerceIn(0,rows.lastIndex.coerceAtLeast(0))).orEmpty()
+}
+
 data class Selection(val id: String, val fallback: Int)
 data class Location(val page: Page,val area: Area,val cursor: Int)
 data class Popup(val film: Film, val extra: Boolean = false, val index: Int = 0, val why: Boolean = false)
@@ -67,6 +72,8 @@ class HomeState(val lib: Library) {
     var cursor by mutableIntStateOf(1)
     var origin by mutableStateOf(Area.HERO)
     var shelf by mutableIntStateOf(0)
+    internal var shelfMove by mutableIntStateOf(0)
+        private set
     var channel by mutableStateOf("")
     var previousOwners by mutableStateOf<List<Film>?>(null)
     var loadedOwners by mutableIntStateOf(0)
@@ -74,10 +81,12 @@ class HomeState(val lib: Library) {
     val loginRow get() = !connected && (channel == LOGIN_ROW || subscriptions.isEmpty() && channel != "+")
     val hasMore get() = !connected && loadedOwners < subscriptions.size && subscriptions.size > FEED_BATCH
     var collection by mutableStateOf<Film?>(null)
+    // Only installed on the channel opened over a paused player.
+    var leavePlayerChannel: (() -> Unit)? = null
     var within by mutableStateOf(SearchState())
     var collectionAction by mutableIntStateOf(0)
     internal var channelScreen by mutableStateOf(ChannelScreen())
-    internal val channelActions get() = channelActions(connected,channelScreen.section,grid().isNotEmpty())
+    internal val channelActions get() = channelActions(connected,channelScreen.section,grid().isNotEmpty(),channelScreen.membership)
     private var parentChannel: Film? = null
     private var parentArea = Area.GRID
     var oldest by mutableStateOf(false)
@@ -113,6 +122,8 @@ class HomeState(val lib: Library) {
     }
     var accountError by mutableStateOf("")
     val continuations = mutableStateMapOf<String,String>()
+    internal var pagingFailure by mutableStateOf<String?>(null)
+    internal var uploadArchive by mutableStateOf<UploadArchive?>(null)
     var busy by mutableStateOf(false)
     var failure by mutableStateOf(false)
     var retry by mutableIntStateOf(0)
@@ -121,8 +132,21 @@ class HomeState(val lib: Library) {
     internal var profiles by mutableStateOf(emptyList<AccountProfile>())
     internal var identity by mutableStateOf<AccountIdentity?>(null)
     var identityLoading by mutableStateOf(false)
-    val metadata = mutableStateMapOf<String,Film>()
-    fun detailed(item: Film) = metadata[item.key] ?: item
+    internal val metadata = mutableStateMapOf<String,Film>()
+    private val byChannel = mutableStateMapOf<String,String>()
+    internal fun rememberDetails(item: Film) {
+        if(metadata.size >= 180) metadata.keys.firstOrNull()?.let { metadata.remove(it) }
+        metadata[item.key] = item
+        if(item.channelId.isNotBlank() && item.authorThumb.isNotBlank()) {
+            if(byChannel.size >= 100) byChannel.keys.firstOrNull()?.let { byChannel.remove(it) }
+            byChannel[item.channelId] = item.authorThumb
+        }
+    }
+    fun detailed(item: Film): Film {
+        val film = item.withCardDetails(metadata[item.key])
+        if(film.authorThumb.isNotBlank() || film.channelId.isBlank()) return film
+        return byChannel[film.channelId]?.let { film.copy(authorThumb=it) } ?: film
+    }
     var feedFailed by mutableStateOf(false)
     val fetched = mutableStateMapOf<String,List<Film>>()
     val selections = mutableStateMapOf<String,Selection>()
@@ -192,6 +216,7 @@ class HomeState(val lib: Library) {
             area = parentArea
             return
         }
+        leavePlayerChannel?.let { it(); return }
         channelScreen = ChannelScreen()
         val p = previous
         if(p == null) home() else { page = p.page; area = p.area; cursor = p.cursor }
@@ -218,7 +243,7 @@ class HomeState(val lib: Library) {
             account()
             return
         }
-        if(connected && chosen == Page.SUBS && page == Page.SUBS) retry++
+        if(connected && chosen == page && (chosen == Page.SUBS || chosen == Page.LIBRARY)) retry++
         page = chosen
         when(chosen) {
             Page.SEARCH -> { search = SearchState(); area = Area.SEARCH }
@@ -256,14 +281,22 @@ class HomeState(val lib: Library) {
                 when(key) {
                     Remote.LEFT,Remote.BACK -> if(page == Page.COLLECTION) leaveCollection() else showMenu()
                     Remote.UP,Remote.DOWN -> {
+                        val oldGroup = group
                         val delta = if(key == Remote.UP) -1 else 1
                         if(inChannel) collectionAction = (collectionAction+delta).coerceIn(0,channelActions.lastIndex)
                         if(libPage) shelf = (shelf+delta).coerceIn(0,shelvesShown.size-1)
                         if(sub) {
                             val rows = if(connected) listOf("") + subscriptions.map { it.id }
                             else subscriptionRows(subscriptions, maxOf(loadedOwners, FEED_BATCH))
-                            val row = rows.indexOf(if(loginRow) LOGIN_ROW else channel).coerceAtLeast(0)
-                            channel = rows[(row + delta).coerceIn(0,rows.lastIndex)]
+                            channel = moveSubscription(rows,if(loginRow) LOGIN_ROW else channel,delta)
+                        }
+                        if(group != oldGroup) {
+                            // A rapid A → B → A may happen before Compose sees B.
+                            // Invalidate A's earlier request even if the final group matches.
+                            shelfMove++
+                            failure = false
+                            accountError = ""
+                            busy = group != "subs/actions" && (connected || sub)
                         }
                     }
                     Remote.HOLD -> selectedChannel?.takeIf { sub && !connected }?.let {
@@ -277,6 +310,8 @@ class HomeState(val lib: Library) {
                         sub && channel == MORE_ROW -> if(!busy) { nextBatch = loadedOwners; retry++ }
                         action == ChannelAction.SECTION && key == Remote.OK && channelScreen.sections.size > 1 ->
                             channelScreen.choosing = channelScreen.sections.indexOf(channelScreen.section).coerceAtLeast(0)
+                        key == Remote.OK && action == ChannelAction.FOLLOW && connected ->
+                            channelScreen.confirmFollow = true
                         failure && items.isEmpty() -> retry++
                         key == Remote.OK && action == ChannelAction.SEARCH -> {
                             within = SearchState()
@@ -305,6 +340,8 @@ class HomeState(val lib: Library) {
                     key == Remote.BACK -> area = when { wall -> Area.HERO; wide -> { showMenu(); Area.MENU }; else -> Area.LIST }
                     key == Remote.LEFT && at%columns == 0 -> if(wall || wide) showMenu() else area = Area.LIST
                     wall && key == Remote.UP && at<3 -> area = Area.HERO
+                    pagingFailure == group && key == Remote.DOWN && at + columns >= items.size ->
+                        pagingFailure = null
                     inChannel && channelScreen.failedMore && (if(oldest) key == Remote.UP && at < 2 else key == Remote.DOWN && at + 2 >= items.size) -> {
                         channelScreen.failedMore = false
                         channelScreen.retryMore++

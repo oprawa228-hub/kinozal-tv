@@ -87,7 +87,19 @@ private val pictureOrder = compareBy<Picture> { it.height > 1080 }
     .thenByDescending { it.height }
     .thenBy { it.stream.fps > 30 }
 
-private data class Sound(val stream: AudioStream, val webm: Boolean)
+private data class Sound(val stream: AudioStream, val webm: Boolean) {
+    val tag = trackLanguageTag(stream.audioLocale?.toLanguageTag())
+        ?: trackLanguageTag(stream.audioTrackId)
+        ?: languageFromLabel(stream.audioTrackName.orEmpty())
+
+    fun preference(target: String) = when {
+        stream.audioTrackType == AudioTrackType.DESCRIPTIVE ||
+            stream.audioTrackType == AudioTrackType.SECONDARY -> 0
+        tag == target -> 2
+        tag?.substringBefore('-') == target.substringBefore('-') -> 1
+        else -> 0
+    }
+}
 
 private fun AudioStream.sound(): Sound? {
     val codecName = codec.orEmpty().trim().lowercase()
@@ -110,7 +122,7 @@ private fun Sound.languageRank() = when (stream.audioTrackType) {
 }
 
 /** Read the already fetched VOD page. A failed track family must not invalidate another. */
-internal fun tubeAlternatives(extractor: StreamExtractor): List<TubeAlternative> {
+internal fun tubeAlternatives(extractor: StreamExtractor, preferredAudio: String = "ru"): List<TubeAlternative> {
     val type = readTracks { extractor.streamType }
     if (type != null && type != StreamType.VIDEO_STREAM) return emptyList()
     val complete = readTracks { extractor.videoStreams }.orEmpty()
@@ -122,13 +134,19 @@ internal fun tubeAlternatives(extractor: StreamExtractor): List<TubeAlternative>
     val sounds = readTracks { extractor.audioStreams }.orEmpty()
         .mapNotNull { readTracks { it.sound() } }
     if (sounds.isEmpty()) return complete
-    val pairs = pictures.mapNotNull { picture ->
+    val target = trackLanguageTag(preferredAudio) ?: "ru"
+    val preferred = mutableListOf<TubeAlternative>()
+    val other = mutableListOf<TubeAlternative>()
+    for (picture in pictures) {
         val sound = sounds.asSequence().filter { it.stream.content != picture.stream.content }
-            .minWithOrNull(compareBy<Sound> { it.languageRank() }
+            .minWithOrNull(compareByDescending<Sound> { it.preference(target) }
+                .thenBy { it.languageRank() }
                 .thenBy { it.webm != picture.webm }
                 .thenByDescending { it.stream.averageBitrate }
-                .thenByDescending { it.stream.bitrate }) ?: return@mapNotNull null
-        TubeAlternative(picture.stream.content, sound.stream.content, picture.height)
+                .thenByDescending { it.stream.bitrate }) ?: continue
+        // A muxed URL cannot promise a particular voice. Prefer a known match when available.
+        val group = if (sound.preference(target) > 0) preferred else other
+        group.add(TubeAlternative(picture.stream.content, sound.stream.content, picture.height))
     }
-    return (complete + pairs).distinctBy { it.url }
+    return (preferred + complete + other).distinctBy { it.url }
 }

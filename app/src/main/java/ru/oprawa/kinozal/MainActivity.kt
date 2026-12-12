@@ -103,7 +103,19 @@ class MainActivity : ComponentActivity() {
                         }
                         val home = rememberSearchHome(library)
                         val film = current
-                        fun close() { guide = false; current = null }
+                        // A channel opened over a paused player owns its own focus and feed. Keep
+                        // the original HomeState alive so Back never loses a search or a playlist.
+                        var channelPanel by remember { mutableStateOf<HomeState?>(null) }
+                        var origin by remember { mutableStateOf<HomeState?>(null) }
+                        fun close() { guide = false; channelPanel = null; current = null }
+                        fun showChannel(owner: Film) {
+                            if (owner.kind != Kind.CHANNEL || !Resource(owner.kind,owner.id).valid) return
+                            guide = false
+                            channelPanel = HomeState(library).apply {
+                                openCollection(owner)
+                                leavePlayerChannel = { channelPanel = null }
+                            }
+                        }
                         BackHandler { stopSeeking(); route(Remote.BACK) }
                         DisposableEffect(film) {
                             if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -113,9 +125,21 @@ class MainActivity : ComponentActivity() {
                         if(askHistory) HistoryPermission { enable ->
                             library.set("youtubeHistory",enable)
                             askHistory = false
-                        } else if (film == null) Home(home, library, ::switchProfile, tv) { current = it }
-                        else key(film.key) {
-                            Playing(film, home, library, guide, { guide = it }, { guide = false; current = it }, ::close)
+                        } else if (film == null) {
+                            Home(origin ?: home, library, ::switchProfile, tv) { current = it }
+                        } else key(film.key) {
+                            Playing(film, origin ?: home, library, guide, { guide = it },
+                                { guide = false; current = it }, close = ::close, openChannel = ::showChannel)
+                            channelPanel?.let { panel ->
+                                Home(panel, library, ::switchProfile, tv) { next ->
+                                    if (next.key != film.key) {
+                                        panel.leavePlayerChannel = { origin = null }
+                                        origin = panel
+                                        current = next
+                                    }
+                                    channelPanel = null
+                                }
+                            }
                         }
                     }
                 }

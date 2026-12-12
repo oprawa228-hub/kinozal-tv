@@ -51,7 +51,7 @@ private fun String?.ownerId(): String {
     if (Resource(Kind.CHANNEL,path).valid) return path
     return resource(value)?.takeIf { it.kind == Kind.CHANNEL }?.id.orEmpty()
 }
-private fun List<Image>?.imageUrl() = orEmpty().asSequence().filter { image ->
+internal fun List<Image>?.imageUrl() = orEmpty().asSequence().filter { image ->
     val url = image.url
     if(url.length !in 1..8192) return@filter false
     val uri = runCatching { URI(url) }.getOrNull() ?: return@filter false

@@ -109,7 +109,12 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
                             Spacer(Modifier.height(6.dp))
                             Label(sample.title, 23, bold = true, lines = 2)
                         } else when (item) {
-                            RESUME -> Label(if (library.resume && library.flag("record")) "Нет начатых видео" else "С начала", 23, bold = true)
+                            RESUME -> Label(when {
+                                !library.resume -> "С начала"
+                                library.signedIn -> "С позиции YouTube"
+                                library.flag("record") -> "Нет начатых видео"
+                                else -> "С начала"
+                            },23,bold=true)
                             RECORD -> Label(if (library.flag("record")) "История пока пуста" else "История отключена", 23, bold = true)
                             else -> Label("Главная", 23, bold = true)
                         }
@@ -132,7 +137,13 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
                         else ChatBubblePreview(if(item==CHAT_SIZE && cursor!=null) cursor else library.chatSize,library.chatAvatars)
                     }
                 }
-                READ_AVATARS, READ_SIZE, RANK -> {
+                READ_AVATARS, READ_SIZE, RANK, READ_PAUSE -> {
+                    if (item == READ_PAUSE) {
+                        Box(Modifier.align(Alignment.CenterStart).padding(start=16.dp)
+                            .background(Base.copy(.87f),CircleShape).padding(14.dp,8.dp)) {
+                            Label(if (library.flag("pauseOnRead",false)) "Пауза" else "Видео идёт",15,bold=true)
+                        }
+                    }
                     val font = readingSizes[if(item==READ_SIZE && cursor!=null) cursor else library.readingSize]
                     Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(295.dp).background(Base.copy(.96f)).padding(19.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)) {
@@ -200,6 +211,8 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
             SECTIONS -> "Порядок разделов и их видимость в боковом меню."
             PINS -> "Быстрый доступ к каналам в меню. Подписки сохраняются отдельно."
             RESUME -> when {
+                library.signedIn && library.resume -> "Если YouTube передал позицию просмотра, видео продолжится с этого места. Отправка истории настраивается в аккаунте."
+                library.signedIn -> "Видео начинается с первой секунды. Эта настройка не отключает историю YouTube."
                 !library.flag("record") -> "Чтобы запоминать позицию, включите историю просмотров."
                 !library.resume -> "Видео начинается с первой секунды."
                 library.unfinished() == null -> "После выхода из ролика просмотр можно будет продолжить."
@@ -213,7 +226,9 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, iden
             QUALITY -> "Ограничение разрешения при автоматическом выборе качества. Набор дорожек зависит от видео. Ручной выбор действует до закрытия ролика."
             HIDDEN -> "Верните скрытый ролик или канал в рекомендации. Подписки и библиотека не изменятся."
             LARGE -> "Размер текста в меню, каталоге и плеере. В подписках остаются две колонки."
-            READ_SIZE, READ_AVATARS -> "Влияет на оформление отдельного комментария и ответов."
+            READ_SIZE -> "Размер текста в описании, комментариях и ответах."
+            READ_AVATARS -> "Показывать аватары авторов комментариев и ответов."
+            READ_PAUSE -> "При открытии описания или комментариев ролик встанет на паузу. После выхода продолжится, только если до чтения он шёл."
             RANK -> "Можно оставить порядок YouTube или сначала показать свежие комментарии на текущей странице."
             CHAT, CHAT_SIZE, CHAT_ICONS -> "Чат доступен в эфирах с открытым обсуждением. В чате нажмите → для чтения. OK возвращает к свежим сообщениям."
             REPEAT -> "Когда ролик закончится, можно перейти к следующему или посмотреть этот ещё раз."

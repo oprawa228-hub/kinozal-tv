@@ -20,6 +20,15 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
     val history = h.page == Page.LIBRARY && h.shelf == 0
     var undo by remember(f.key,signedIn) { mutableStateOf<Pair<String,Film>?>(null) }
     fun finish() { h.popup = null }
+    val button = if(signedIn && f.kind == Kind.VIDEO) accountAction(f,0) else null
+    var pending by remember(f.key) { mutableStateOf<AccountAction?>(null) }
+    pending?.let { target ->
+        ConfirmYouTubeAction(h,f,target) { sent ->
+            pending = null
+            if(sent) finish()
+        }
+        return
+    }
     fun toggle(list:String) { lib.toggle(list,f); finish() }
     fun hide(list:String, entry:Film) {
         lib.toggle(list,entry)
@@ -29,13 +38,18 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
     val commands = linkedMapOf<String,()->Unit>()
     if (signedIn || f.kind != Kind.VIDEO) {
         when (f.kind) {
-            Kind.VIDEO -> commands["Смотреть"] = { finish(); play(f) }
+            Kind.VIDEO -> {
+                val resume = lib.start(f) > 0
+                commands[if(resume) "Продолжить" else "Смотреть"] = { finish(); play(f) }
+                if(resume) commands["Начать сначала"] = { finish(); play(f.copy(remotePosition = 0)) }
+            }
             Kind.CHANNEL -> commands["Открыть канал"] = { finish(); h.openCollection(f) }
             Kind.PLAYLIST -> commands["Открыть плейлист"] = { finish(); h.openCollection(f) }
         }
         if (f.kind != Kind.CHANNEL && channel != null && h.page != Page.COLLECTION) {
             commands["Открыть канал"] = { finish(); h.openCollection(channel) }
         }
+        if(button != null) commands[button.label] = { pending = button }
     } else if(undo != null) {
         commands["Вернуть"] = {
             val (key,item) = undo!!

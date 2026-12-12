@@ -94,9 +94,10 @@ internal fun historyAccepted(status: Int) = status in 200..299
 // Some TV responses put the session parameters only on the watch-time URL. Use only
 // these three keys from the same first-party, same-video response. Do not copy its host,
 // progress or any arbitrary query argument into the playback request.
-private fun trackingFields(url: String, id: String): Map<String,String> {
+internal fun trackingFields(url: String, id: String, start: Boolean = false): Map<String,String> {
     val parsed = runCatching { URI(url) }.getOrNull() ?: return emptyMap()
-    if(url.length > 16000 || parsed.scheme != "https" || parsed.rawPath != progressPath ||
+    val requiredPath = if(start) playbackPath else progressPath
+    if(url.length > 16000 || parsed.scheme != "https" || parsed.rawPath != requiredPath ||
         parsed.rawAuthority !in setOf("www.youtube.com","s.youtube.com") || parsed.rawFragment != null)
         return emptyMap()
     val pairs = parsed.rawQuery?.split('&') ?: return emptyMap()

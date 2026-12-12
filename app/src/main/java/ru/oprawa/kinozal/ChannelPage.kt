@@ -12,13 +12,15 @@ import kotlinx.coroutines.*
 
 internal enum class ChannelAction { FOLLOW, SECTION, SEARCH, ORDER }
 
-internal fun channelActions(connected: Boolean, section: ChannelSection, hasItems: Boolean): List<ChannelAction> = buildList {
+internal fun channelActions(connected: Boolean, section: ChannelSection, hasItems: Boolean,
+                            membership: Boolean? = null): List<ChannelAction> = buildList {
     if(!connected) add(ChannelAction.FOLLOW)
     add(ChannelAction.SECTION)
     if(hasItems && section != ChannelSection.PLAYLISTS) {
         add(ChannelAction.SEARCH)
         add(ChannelAction.ORDER)
     }
+    if(connected && membership != null) add(ChannelAction.FOLLOW)
 }
 
 internal fun channelItems(section: ChannelSection, current: List<Film>, more: List<Film>): List<Film> {
@@ -27,7 +29,14 @@ internal fun channelItems(section: ChannelSection, current: List<Film>, more: Li
     return chronologicalSubscriptions(items).sortedByDescending { it.live }
 }
 
+internal fun updatedActionIndex(before: List<ChannelAction>, after: List<ChannelAction>, index: Int): Int {
+    val selected = before.getOrNull(index) ?: ChannelAction.SECTION
+    return after.indexOf(selected).takeIf { it >= 0 } ?: after.indexOf(ChannelAction.SECTION).coerceAtLeast(0)
+}
+
 internal class ChannelScreen {
+    var membership by mutableStateOf<Boolean?>(null)
+    var confirmFollow by mutableStateOf(false)
     var catalog by mutableStateOf<ChannelCatalog?>(null)
     var section by mutableStateOf(ChannelSection.VIDEOS)
     var choosing by mutableIntStateOf(-1)
@@ -82,8 +91,9 @@ internal fun channelAudience(count: Long): String {
         else -> 1_000L to "тыс."
     }
     val whole = count / unit
-    val tenth = count % unit * 10 / unit
-    val number = if (tenth == 0L) whole.toString() else "$whole,$tenth"
+    val decimals = if (whole < 10) count % unit * 100 / unit else count % unit * 10 / unit * 10
+    val number = if (decimals == 0L) whole.toString() else
+        "$whole," + decimals.toString().padStart(2,'0').trimEnd('0')
     return "$number $label подписчиков"
 }
 
@@ -132,6 +142,12 @@ internal fun ChannelContent(h: HomeState) {
     val screen = h.channelScreen
     val section = screen.section
     val group = h.group
+    val actions = h.channelActions
+    var before by remember(screen) { mutableStateOf(actions) }
+    LaunchedEffect(screen,actions) {
+        h.collectionAction = updatedActionIndex(before,actions,h.collectionAction)
+        before = actions
+    }
     LaunchedEffect(screen,section,h.retry) {
         h.failure = false
         h.accountError = ""

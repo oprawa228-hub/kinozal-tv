@@ -128,7 +128,9 @@ fun ListPane(h: HomeState) {
                 val count = if(h.connected) 7 else if(h.hasMore) 4 else 5
                 val at = if(h.channel=="+") owners.size else h.listIndex
                 val first = (at-count+1).coerceIn(0,(owners.size-count).coerceAtLeast(0))
-                owners.drop(first).take(count).forEach { item(it.title,it.id==h.channel,it,if(lib.isPinned(it.id)) "✓" else "") }
+                owners.subList(first,minOf(first+count,owners.size)).forEach { owner ->
+                    key(owner.id) { item(owner.title,owner.id==h.channel,owner,if(lib.isPinned(owner.id)) "✓" else "") }
+                }
                 if(!h.connected) item("+  Найти канал",h.channel=="+")
             }
             Page.COLLECTION -> h.collection?.let {
@@ -138,7 +140,10 @@ fun ListPane(h: HomeState) {
                         item(section.label,screen.choosing == index,end=if(screen.section == section) "✓" else "")
                     } else h.channelActions.forEachIndexed { index, action ->
                         val title = when(action) {
-                            ChannelAction.FOLLOW -> if(lib.has("subscriptions",it)) "Отписаться" else "Подписаться"
+                            ChannelAction.FOLLOW -> {
+                                val following = if(h.connected) screen.membership == true else lib.has("subscriptions",it)
+                                if(following) "Отписаться" else "Подписаться"
+                            }
                             ChannelAction.SECTION -> screen.section.label
                             ChannelAction.SEARCH -> "Поиск по каналу"
                             ChannelAction.ORDER -> if(h.oldest) "От старых ↓" else "От новых ↓"

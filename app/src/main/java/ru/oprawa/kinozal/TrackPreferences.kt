@@ -12,7 +12,10 @@ private const val AUDIO_TAG = "track.audio.language"
 private const val TEXT_TAG = "track.text.language"
 private const val TEXT_OFF = "-"
 
-internal data class TrackDefaults(val audio: String?, val captions: String?, val captionsOff: Boolean)
+internal data class TrackDefaults(val audio: String?, val captions: String?, val captionsOff: Boolean) {
+    // The automatic choice must never become an explicit choice on disk.
+    val preferredAudio get() = audio ?: "ru"
+}
 
 /** Per-player state backed by the active profile. Store no stream URL, video ID, label or group. */
 internal class TrackPreferences(
@@ -34,9 +37,7 @@ internal class TrackPreferences(
 
     fun prepare(current: TrackSelectionParameters): TrackSelectionParameters {
         val preferred = defaults()
-        if(preferred.audio == null && preferred.captions == null && !preferred.captionsOff) return current
-        val builder = current.buildUpon()
-        preferred.audio?.let { builder.setPreferredAudioLanguage(it) }
+        val builder = current.buildUpon().setPreferredAudioLanguage(preferred.preferredAudio)
         when {
             preferred.captionsOff -> builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true)
             preferred.captions != null -> builder.preferCaptions(preferred.captions)

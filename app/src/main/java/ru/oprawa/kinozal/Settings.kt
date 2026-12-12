@@ -24,7 +24,7 @@ internal enum class Setting(val title: String) {
     HIDDEN("Скрытые видео и каналы"), LARGE("Крупный текст"),
     RESUME("Продолжать просмотр"), TIMEOUT("Скрывать панель"), QUALITY("Качество видео"), DIRECT("Прямой поток"),
     CAPTION_SIZE("Размер субтитров"),
-    READ_SIZE("Текст комментариев"), READ_AVATARS("Аватары"), RANK("Порядок комментариев"),
+    READ_SIZE("Текст для чтения"), READ_AVATARS("Аватары"), RANK("Порядок комментариев"), READ_PAUSE("Пауза при чтении"),
     CHAT("Показывать чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары"),
     REPEAT("После окончания"), AHEAD("Загружать обложку"),
     SKIP("Рекламные интеграции"), MARKS("Метки на шкале"),
@@ -38,7 +38,7 @@ internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     SPONSOR("SponsorBlock", SKIP, MARKS),
     HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
     PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, CAPTION_SIZE, DIRECT),
-    READING("Чтение", READ_SIZE, READ_AVATARS, RANK),
+    READING("Чтение", READ_SIZE, READ_AVATARS, RANK, READ_PAUSE),
     LIVE("Трансляции", CHAT, CHAT_SIZE, CHAT_ICONS),
     SHORTS("Shorts", REPEAT, AHEAD),
     EXTRA("Дополнительно", PROFILE, INDEX, RECORD, CLEAR_VIEWS, SAVE_SEARCH, CLEAR_SEARCH, ABOUT, UPDATE)
@@ -46,7 +46,7 @@ internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
 
 private fun Setting.visibleIn(library: Library): Boolean = when (this) {
     PROFILE -> !library.signedIn && library.hasLegacyProfiles
-    PINS, HIDDEN, RESUME, RECORD, SAVE_SEARCH -> !library.signedIn
+    PINS, HIDDEN, RECORD, SAVE_SEARCH -> !library.signedIn
     CLEAR_VIEWS -> !library.signedIn && library.list("history").isNotEmpty()
     CLEAR_SEARCH -> !library.signedIn && readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").isNotEmpty()
     else -> true
@@ -80,6 +80,7 @@ internal fun Setting.value(library: Library): String {
         CAPTION_SIZE -> sizeOptions[library.captionSize]
         READ_SIZE -> sizeOptions[library.readingSize]
         READ_AVATARS -> on(library.flag("discussionAvatars"))
+        READ_PAUSE -> on(library.flag("pauseOnRead",false))
         RANK -> if(library.flag("rankComments",false)) "Порядок YouTube" else "По дате"
         CHAT -> on(library.chatVisible)
         CHAT_SIZE -> sizeOptions[library.chatSize]
@@ -214,6 +215,7 @@ internal fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit,
             CHAT_ICONS -> save("chatAvatars", !library.chatAvatars)
             AHEAD -> save("shortAhead", !library.flag("shortAhead"))
             READ_AVATARS -> save("discussionAvatars", !library.flag("discussionAvatars"))
+            READ_PAUSE -> save("pauseOnRead", !library.flag("pauseOnRead",false))
             HIDDEN, UPDATE -> detail = item
             DIRECT -> save("directVideo", !library.flag("directVideo",false))
             RESUME -> save("resume", !library.resume)
@@ -312,7 +314,7 @@ private fun SettingsRow(title: String, item: Setting, active: Boolean, value: St
         ABOUT -> Icons.Default.Info
         SKIP, MARKS -> Icons.Default.CheckCircle
         HIDDEN -> Icons.Default.Lock
-        CHAT, CHAT_SIZE, CHAT_ICONS, READ_SIZE, READ_AVATARS, RANK -> Icons.AutoMirrored.Filled.List
+        CHAT, CHAT_SIZE, CHAT_ICONS, READ_SIZE, READ_AVATARS, RANK, READ_PAUSE -> Icons.AutoMirrored.Filled.List
         REPEAT, AHEAD -> Icons.Default.PlayArrow
         UPDATE, QUALITY, CAPTION_SIZE, DIRECT, LARGE, TIMEOUT -> Icons.Default.Settings
     }

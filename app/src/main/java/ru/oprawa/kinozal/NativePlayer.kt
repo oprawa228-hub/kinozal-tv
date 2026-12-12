@@ -32,9 +32,11 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         tube: TubePlayback? = null, reload: (() -> Unit)? = null,
         switchShort: (Int) -> Boolean = { false }, recover: (() -> Unit)? = null,
         refreshLive: (suspend () -> LiveSource)? = null, recommendationsVisible: Boolean = false,
-        guide: () -> Unit) {
+        openChannel: ((Film) -> Unit)? = null, onPlaying: () -> Unit = {}, guide: () -> Unit) {
     val context = LocalContext.current
-    val session = remember(film, library, tube) { NativeSession(context, film, library, tube, refreshLive != null) }
+    val session = remember(film, library, tube) {
+        NativeSession(context, film, library, tube, refreshLive != null, openChannel != null)
+    }
     val reportHistory = remember(session, library.revision) {
         canReportWatch(film, tube?.film?.id, library.signedIn, library.signedIn && library.flag("youtubeHistory",false))
     }
@@ -47,6 +49,16 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
     if (tube != null && !film.live) BindTubeFrames(session, tube.frames)
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
     var visible by remember { mutableStateOf(true) }
+    if(film.youtube && !film.short && visible && session.playing && session.firstFrame) LaunchedEffect(session) {
+        delay(2200)
+        if(!session.disposed && session.player.isPlaying) onPlaying()
+    }
+    if (film.youtube && visible) LaunchedEffect(session) {
+        val details = playerByline(film)
+        currentCoroutineContext().ensureActive()
+        session.applyByline(details)
+        playerChannel(details)?.let(::posterRequest)?.let { PosterStore.load(it,large = false) }
+    }
     val chat = remember(session) { ChatPanelState(library) }
     val hasChat = film.live && !tube?.chatToken.isNullOrEmpty()
     val docked = hasChat && !session.ended && chat.hasPanel && !session.reading && session.error == null
@@ -143,6 +155,12 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
             session.live && (session.error != null || session.ended) -> session.handle(key,::leavePlayer,guide)
             session.error != null && key == Remote.OK && reload != null -> reload()
             showChat && chat.focused -> chat.handle(key,{ session.panel = NativePanel.INFO },guide)
+            session.panel == NativePanel.BAR && session.command == CHANNEL && key == Remote.OK ->
+                session.channel?.let { owner ->
+                    session.player.pause()
+                    session.command = PLAY
+                    openChannel?.invoke(owner)
+                }
             hasChat && session.panel == NativePanel.BAR && session.command == CHAT &&
                 (key == Remote.OK || key == Remote.HOLD) -> {
                 chat.toggle(key == Remote.HOLD)
@@ -200,7 +218,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
 internal enum class NativePanel { HIDDEN, BAR, SEEK, CHOICES, INFO, CHAPTERS, DISCUSSION }
 
 internal class NativeSession(context: Context, val film: Film, private val library: Library,
-    tube: TubePlayback? = null, private val canRefreshLive: Boolean = false) : Player.Listener, PlayerInput {
+    tube: TubePlayback? = null, private val canRefreshLive: Boolean = false,
+    private val canOpenChannel: Boolean = false) : Player.Listener, PlayerInput {
     // A late pause or release after sign-out must never write an account video to the guest library.
     private var accountPlayback = library.signedIn
     private val guest get() = !accountPlayback && !library.signedIn
@@ -244,7 +263,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private var started = clockMs()
     private var lastSave = started
     private var lastInput = started
-    private var firstFrame = false
+    var firstFrame by mutableStateOf(false)
+        private set
     var history: WatchHistory? = null
     private var firstAudio = false
     private var ready = false
@@ -253,6 +273,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private var skip = SkipSession(film.live, library.mode)
     private var undoTarget: Long? = null
     private val trackPreferences = TrackPreferences(library.prefs)
+    private var triedInferredVoice = false
     private var previousTracks: TrackSelectionParameters? = null
     private var rollbackUntil = 0L
     private var previousQuality: TrackSelectionOverride? = null
@@ -266,6 +287,16 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     var message by mutableStateOf<String?>(null)
     var panel by mutableStateOf(NativePanel.HIDDEN)
     val reading get() = panel == NativePanel.INFO || panel == NativePanel.DISCUSSION
+    private val readingPause = ReadingPause()
+    val discussion by lazy { DiscussionReader(library.flag("rankComments",false)) }
+    var byline by mutableStateOf(film)
+        private set
+    val channel get() = if (canOpenChannel) playerChannel(byline) else null
+    fun applyByline(details: Film) {
+        if (disposed || details.key != film.key || details == byline) return
+        byline = details
+        if ((channel != null) != (CHANNEL in actions)) updateActions()
+    }
     var command by mutableStateOf(PLAY)
     var actions by mutableStateOf(listOf(PLAY))
     var options by mutableStateOf(emptyList<NativeOption>())
@@ -307,7 +338,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     fun open() {
         player.addListener(this)
         player.addAnalyticsListener(audio)
-        val start = if (!guest || film.live || film.id == "segment-test") C.TIME_UNSET else library.start(film)
+        val start = if (film.live || film.id == "segment-test") C.TIME_UNSET
+            else library.start(film).takeIf { guest || it > 0 } ?: C.TIME_UNSET
         val cap = library.qualityCap
         if(cap > 0) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -348,6 +380,18 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         this.tracks = tracks
         languages = listOf(AUDIO,CAPTIONS).associateWith { nativeOptions(it,tracks,null,speed) }
         updateActions()
+        if (!live && !firstFrame && !triedInferredVoice && previousTracks == null &&
+            tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) && choices(AUDIO).isNotEmpty()) {
+            val preferred = trackPreferences.defaults().preferredAudio
+            inferredVoice(choices(AUDIO),preferred)?.override?.let { voice ->
+                // Try once before the first frame. This is not a user choice and must not be persisted.
+                triedInferredVoice = true
+                previousTracks = player.trackSelectionParameters
+                rollbackUntil = clockMs() + 10000
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(voice).build()
+            }
+        }
         reportGuest("Media3 tracks quality=${choices(QUALITY).map { it.label }} audio=${tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)} " +
             "audioOptions=${choices(AUDIO).size} text=${choices(CAPTIONS).size} " +
             "sound=${activeLanguage(AUDIO)?.compact} subtitles=${activeLanguage(CAPTIONS)?.compact}")
@@ -363,6 +407,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         live = film.live || player.isCurrentMediaItemLive
         actions = buildList {
             if (film.short && guest) add(SAVE)
+            if (channel != null) add(CHANNEL)
             add(if (live) DIM else DETAILS)
             if (!live && canDiscuss(film)) add(COMMENTS)
             if (live && player.isCurrentMediaItemSeekable) add(EDGE)
@@ -532,6 +577,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     fun suspendPlayback() {
+        readingPause.cancel()
         if (live) foreground = false
         player.pause()
         save()
@@ -722,6 +768,30 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         panel = NativePanel.HIDDEN
     }
 
+    private fun beginReading(target: NativePanel) {
+        if (readingPause.enter(library.flag("pauseOnRead",false), playing, live)) player.pause()
+        panel = target
+    }
+
+    fun finishReading() {
+        if (!reading) return
+        lastInput = clockMs()
+        // A Short that ended during reading must not jump to the next item on Back.
+        if (ended) command = PLAY
+        panel = if (ended || panel == NativePanel.INFO) NativePanel.BAR else NativePanel.HIDDEN
+        if (readingPause.leave(ended) && error == null && !disposed && foreground) player.play()
+    }
+
+    fun transportKey(key: Remote): Boolean {
+        when (key) {
+            Remote.PAUSE -> { readingPause.cancel(); player.pause() }
+            Remote.PLAY -> { readingPause.cancel(); play() }
+            Remote.TOGGLE -> { readingPause.cancel(); if (playing) player.pause() else play() }
+            else -> return false
+        }
+        return true
+    }
+
     private fun execute() {
         when (command) {
             PLAY -> if (playing) player.pause() else play()
@@ -733,11 +803,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             }
             SAVE -> if (guest) library.toggle("saved", film)
             DIM -> dim = !dim
-            COMMENTS -> panel = NativePanel.DISCUSSION
-            DETAILS -> {
-                infoScroll = 0
-                panel = NativePanel.INFO
-            }
+            COMMENTS -> beginReading(NativePanel.DISCUSSION)
+            DETAILS -> beginReading(NativePanel.INFO)
             else -> {
                 options = choices(command)
                 selection = options.indexOfFirst { it.active }.coerceAtLeast(0)
@@ -787,14 +854,9 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             }
             return
         }
-        when (key) {
-            Remote.PAUSE -> return player.pause()
-            Remote.PLAY -> return play()
-            Remote.TOGGLE -> return if (playing) player.pause() else play()
-            else -> Unit
-        }
+        if (transportKey(key)) return
         when (panel) {
-            NativePanel.DISCUSSION -> if (key == Remote.BACK) panel = NativePanel.HIDDEN
+            NativePanel.DISCUSSION -> if (key == Remote.BACK) finishReading()
             NativePanel.CHAPTERS -> when (key) {
                 Remote.BACK -> panel = NativePanel.HIDDEN
                 Remote.UP -> panel = NativePanel.BAR
@@ -805,7 +867,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 else -> Unit
             }
             NativePanel.INFO -> when (key) {
-                Remote.BACK, Remote.LEFT -> panel = NativePanel.BAR
+                Remote.BACK, Remote.LEFT -> finishReading()
                 Remote.DOWN -> infoScroll = minOf(infoMax, infoScroll + infoStep)
                 Remote.UP -> infoScroll = maxOf(0, infoScroll - infoStep)
                 else -> Unit

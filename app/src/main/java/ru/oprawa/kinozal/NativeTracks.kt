@@ -8,7 +8,7 @@ import androidx.media3.common.Tracks
 import java.util.Locale
 
 internal enum class NativeAction(val title: String, val type: Int = C.TRACK_TYPE_UNKNOWN) {
-    SAVE("Сохранить"), DETAILS("Описание"), COMMENTS("Комментарии"), DIM("Затемнение"), EDGE("К эфиру"), CHAT("Чат"), PLAY("Воспроизведение"),
+    SAVE("Сохранить"), CHANNEL("Канал"), DETAILS("Описание"), COMMENTS("Комментарии"), DIM("Затемнение"), EDGE("К эфиру"), CHAT("Чат"), PLAY("Воспроизведение"),
     QUALITY("Качество", C.TRACK_TYPE_VIDEO), SPEED("Скорость"),
     CAPTIONS("Субтитры", C.TRACK_TYPE_TEXT), AUDIO("Звук", C.TRACK_TYPE_AUDIO)
 }
@@ -21,7 +21,8 @@ internal data class NativeOption(
     val detail: String = "",
     val compact: String = label,
     val languageTag: String? = null,
-    val off: Boolean = false
+    val off: Boolean = false,
+    val inferredVoice: Boolean = false
 ) {
     val description get() = listOf(label,detail).filter(String::isNotBlank).joinToString(" · ")
 }
@@ -50,7 +51,8 @@ private fun NativeLanguageTrack.option(audio: Boolean): NativeOption {
     val raw = label.orEmpty().take(150).replace(controlChars," ").trim().takeUnless {
         "://" in it || it.startsWith("www.",true) || it.startsWith("data:",true)
     }.orEmpty()
-    val code = trackLanguageTag(tag) ?: languageFromLabel(raw)
+    val declared = trackLanguageTag(tag)
+    val code = declared ?: languageFromLabel(raw)
     val source = tag.orEmpty().trim().lowercase().replace('_','-')
     val locale = code?.let(Locale::forLanguageTag)
     val language = locale?.getDisplayLanguage(russian).orEmpty().takeUnless {
@@ -79,10 +81,12 @@ private fun NativeLanguageTrack.option(audio: Boolean): NativeOption {
 
     fun role(flag: Int) = roles and flag != 0
     val hint = extra.lowercase()
+    val descriptive = audio && (role(C.ROLE_FLAG_DESCRIBES_VIDEO) || "audio description" in hint ||
+        "descriptive" in hint || "тифлокоммент" in hint || hint == "ad")
+    val commentary = audio && (role(C.ROLE_FLAG_COMMENTARY) || "commentary" in hint || "комментар" in hint)
     val variant = when {
-        audio && (role(C.ROLE_FLAG_DESCRIBES_VIDEO) || "audio description" in hint || "descriptive" in hint ||
-            "тифлокоммент" in hint || hint == "ad") -> "Тифлокомментарий"
-        audio && (role(C.ROLE_FLAG_COMMENTARY) || "commentary" in hint || "комментар" in hint) -> "Комментарий"
+        descriptive -> "Тифлокомментарий"
+        commentary -> "Комментарий"
         audio && ("auto-dub" in hint || "auto dub" in hint || "автодуб" in hint || "автоматическ" in hint ||
             "-autodub" in source) -> "Автодубляж"
         audio && (role(C.ROLE_FLAG_DUB) || "dubbed" in hint || "дубляж" in hint || "-dub" in source) -> "Дубляж"
@@ -114,7 +118,17 @@ private fun NativeLanguageTrack.option(audio: Boolean): NativeOption {
         ?: if (audio) "Аудиодорожка" else "Субтитры"
     return NativeOption(main,selected,override,detail = detail.filter(String::isNotBlank).joinToString(" · "),
         compact = if (title == null && variant == null && channels <= 0) "Вкл." else main,
-        languageTag = code)
+        languageTag = code, inferredVoice = audio && declared == null && code != null &&
+            !commentary && !descriptive)
+}
+
+// Media3 matches declared tags. Some playlists supply just NAME and LANGUAGE=und.
+internal fun inferredVoice(options: List<NativeOption>, target: String): NativeOption? {
+    val language = target.substringBefore('-')
+    fun NativeOption.matches() = languageTag?.substringBefore('-') == language
+    if (options.any { it.active && it.matches() }) return null
+    val candidates = options.filter { it.inferredVoice && it.matches() }
+    return candidates.firstOrNull { it.languageTag == target } ?: candidates.firstOrNull()
 }
 
 internal fun languageOptions(action: NativeAction, tracks: List<NativeLanguageTrack>): List<NativeOption> {

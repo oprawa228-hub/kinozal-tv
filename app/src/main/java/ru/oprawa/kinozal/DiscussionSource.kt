@@ -69,11 +69,17 @@ internal suspend fun readDiscussionBatch(
 ): DiscussionPage {
     val known = existing.mapTo(hashSetOf()) { it.id }
     var cursor = first
+    val visited = ArrayList<DiscussionCursor>(3)
     repeat(3) {
         currentCoroutineContext().ensureActive()
+        cursor?.let(visited::add)
         val result = load(cursor)
+        currentCoroutineContext().ensureActive()
         val fresh = result.rows.filter { known.add(it.id) }
-        val next = result.next?.takeUnless { it == cursor }
+        val next = result.next?.takeUnless { candidate ->
+            visited.any { prior -> prior == candidate || prior is PublicDiscussionCursor &&
+                candidate is PublicDiscussionCursor && prior.matches(candidate.page) }
+        }
         if (fresh.isNotEmpty() || next == null) return DiscussionPage(fresh, next)
         cursor = next
     }

@@ -6,8 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
+import java.io.IOException
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,7 +21,22 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show: (Boolean) -> Unit,
-            play: (Film) -> Unit, close: () -> Unit) {
+            play: (Film) -> Unit, close: () -> Unit, openChannel: (Film) -> Unit) {
+    val related = remember(home,film.key) { RelatedState() }
+    val tv = LocalTvAccount.current
+    // Warm up only after sustained playback. If the panel opens earlier it joins
+    // this same request. Never re-rank visible suggestions on a later response.
+    if(film.youtube) {
+        val opened by rememberUpdatedState(guide)
+        LaunchedEffect(related) {
+            snapshotFlow { opened || related.started }.first { it }
+            try { related.load(home,film,tv) }
+            catch(e: CancellationException) { throw e }
+            catch(_: Exception) { related.failed = true }
+            finally { related.initial = false }
+        }
+        if(!guide && related.index == 0) PrefetchCards(home,related.shelf.items,0,0,ACROSS)
+    }
     Box(Modifier.fillMaxSize().background(Base)) {
         Box(Modifier.fillMaxSize()) {
             if(film.youtube) {
@@ -37,7 +56,8 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
                         prefetchPoster(nextPoster)
                     }
                 }
-                TubePlayer(film,library,close,{show(true)},guide) { delta ->
+                TubePlayer(film,library,close,{show(true)},guide,openChannel=openChannel,
+                    onPlaying={ related.started = true }) { delta ->
                     val index = shorts.indexOfFirst { it.key == film.key }
                     val next = shorts.getOrNull(index + delta)
                     if (next != null) {
@@ -58,9 +78,9 @@ fun Playing(film: Film, home: HomeState, library: Library, guide: Boolean, show:
                     next != null
                 }
             }
-            else NativePlayer(film,library,close, recommendationsVisible=guide) { show(true) }
+            else NativePlayer(film,library,close, recommendationsVisible=guide,openChannel=openChannel) { show(true) }
         }
-        if(guide) Guide(home,film,{ show(false) },play)
+        if(guide) Guide(home,film,related,{ show(false) },play)
     }
 }
 
@@ -76,51 +96,62 @@ internal fun moveInSuggestions(index: Int, key: Remote, size: Int): Int? = when 
 
 internal fun forPlayback(current: Film, suggestions: List<Film>): List<Film> =
     suggestions.filter { it.kind == Kind.VIDEO && !it.short && it.key != current.key }
-        .distinctBy { it.key }.take(80)
+        .distinctBy { it.key }
 
-internal fun relatedCards(response: JSONObject): List<Film> {
-    val pivot = response.optJSONObject("pivot") ?: return emptyList()
-    return parseAccountCollection(JSONObject().put("contents",pivot)).items
+private class RelatedState {
+    var shelf by mutableStateOf(RelatedShelf())
+    var index by mutableIntStateOf(0)
+    var started by mutableStateOf(false)
+    var initial by mutableStateOf(true)
+    var failed by mutableStateOf(false)
+
+    suspend fun load(h: HomeState, playing: Film, tv: TvAccount) {
+        val before = shelf
+        val page = withTimeoutOrNull(12000) {
+            withContext(Dispatchers.Default) {
+                watchSuggestions(playing,before.cursor,::publicNext,if(h.connected) tv::watchNext else null)
+            }
+        } ?: throw IOException()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        shelf = before.append(page,h::muted)
+        if(!h.connected) report("More videos related=${page.items.size} shown=${shelf.items.size}")
+    }
 }
 
 @Composable
-fun Guide(h: HomeState, playing: Film, back: () -> Unit, play: (Film) -> Unit) {
-    val fallback = remember(playing.key) {
-        forPlayback(playing, h.picks() + h.grid() + listOfNotNull(h.featuredFilm.takeIf { h.hasHero }))
-    }
-    var items by remember(playing.key) { mutableStateOf(fallback) }
-    var loading by remember { mutableStateOf(playing.youtube) }
-    var index by remember { mutableIntStateOf(0) }
-    var moved by remember { mutableStateOf(false) }
+private fun Guide(h: HomeState, playing: Film, state: RelatedState, back: () -> Unit, play: (Film) -> Unit) {
+    val tv = LocalTvAccount.current
+    val shelf = state.shelf
+    val items = shelf.items
+    val index = state.index
+    val failed = state.failed
+    var retry by remember { mutableIntStateOf(0) }
     val motion = h.lib.flag("motion")
     val reveal = remember { Animatable(if(motion) 0f else 1f) }
     LaunchedEffect(Unit) { if(motion) reveal.animateTo(1f,tween(185)) }
-    LaunchedEffect(playing.key) {
-        if(!playing.youtube) return@LaunchedEffect
+    LaunchedEffect(shelf,retry,state.initial) {
+        if(!playing.youtube || state.initial || !shelf.hasMore || state.failed && retry == 0) return@LaunchedEffect
+        snapshotFlow { state.index + 2 * ACROSS >= items.size }.first { it }
+        state.failed = false
         try {
-            val related = withTimeoutOrNull(6200) {
-                val result = publicVideoData(playing.id,false)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { relatedCards(result) }
-            }.orEmpty().filterNot(h::muted)
-            val fresh = forPlayback(playing,related + fallback)
-            // Do not move a card under the remote once browsing starts.
-            items = if(moved) forPlayback(playing,items + fresh) else fresh
-            if(!h.connected) report("More videos related=${related.size} shown=${items.size}")
+            state.load(h,playing,tv)
         } catch(e: CancellationException) { throw e }
-        catch(_: Exception) { /* Already loaded recommendations remain available. */ }
-        finally { loading = false }
+        catch(_: Exception) { state.failed = true }
     }
     UpperKeys { key ->
         when(key) {
-            Remote.OK -> items.getOrNull(index)?.let(play)
+            Remote.OK -> if (items.isEmpty() && failed) retry++ else items.getOrNull(state.index)?.let { play(h.detailed(it)) }
             Remote.RIGHT,Remote.LEFT,Remote.DOWN,Remote.UP,Remote.BACK -> {
-                if(items.isNotEmpty()) moved = true
-                moveInSuggestions(index,key,items.size)?.let { index=it } ?: back()
+                val next = moveInSuggestions(state.index,key,items.size)
+                if (next == null) back()
+                else if (failed && next == state.index && key == Remote.DOWN) retry++
+                else state.index = next
             }
             else -> Unit
         }
     }
     val first = index / ACROSS * ACROSS
+    PrefetchCards(h,items,first,ACROSS,ACROSS)
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value }
         .background(Brush.verticalGradient(0f to Color.Transparent,.30f to Color.Transparent,
             .56f to Base.copy(.84f),.86f to Base.copy(.98f),1f to Base)),contentAlignment=Alignment.BottomCenter) {
@@ -129,9 +160,15 @@ fun Guide(h: HomeState, playing: Film, back: () -> Unit, play: (Film) -> Unit) {
         }.padding(horizontal=34.dp)) {
             Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment=Alignment.CenterVertically) {
                 Label("Ещё видео",22,bold=true,modifier=Modifier.weight(1f))
+                if(failed && items.isNotEmpty() && first + ACROSS >= items.size)
+                    Label("↓ Повторить загрузку",14,Muted,modifier=Modifier.padding(end=18.dp))
                 if(items.size>ACROSS) Label("${index+1}  /  ${items.size}",14,Muted)
             }
-            if(items.isEmpty()) Label(if(loading) "Загружаем рекомендации…" else "Других видео пока нет",16,Muted)
+            if(items.isEmpty()) Label(when {
+                failed -> "Не удалось загрузить рекомендации. Нажмите ОК, чтобы повторить"
+                playing.youtube && shelf.hasMore -> "Загружаем рекомендации…"
+                else -> "Других видео пока нет"
+            },16,Muted)
             else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                 repeat(ACROSS) { i ->
                     val f = items.getOrNull(first+i)

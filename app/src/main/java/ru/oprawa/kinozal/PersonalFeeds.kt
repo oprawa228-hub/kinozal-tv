@@ -32,7 +32,8 @@ internal fun retainSelection(focused: String?, previous: List<Film>, result: Acc
         previous.any { it.key == focused } && result.items.none { it.key == focused }
 
 internal suspend fun nextAccountPage(
-    start: String?, home: Boolean = false, load: suspend (String?) -> AccountPage
+    start: String?, home: Boolean = false, existing: Set<String> = emptySet(),
+    load: suspend (String?) -> AccountPage
 ): AccountPage {
     var page = start
     val seen = hashSetOf<String?>()
@@ -42,14 +43,28 @@ internal suspend fun nextAccountPage(
         currentCoroutineContext().ensureActive()
         seen.add(page)
         val result = load(page)
+        currentCoroutineContext().ensureActive()
         for(item in result.items) {
-            if(!home || !item.short) items.putIfAbsent(item.key,item)
+            if((!home || !item.short) && item.key !in existing) items.putIfAbsent(item.key,item)
         }
         page = result.next?.takeUnless { it in seen }
         if((items.size >= minimum && (!home || start != null || accountHero(items.values.toList()) != null)) || page == null) return AccountPage(items.values.toList(),page)
     }
     return AccountPage(items.values.toList(),page)
 }
+
+internal fun needNextPage(area: Area, home: Boolean, size: Int, index: Int): Boolean {
+    if(size < 1) return false
+    return when {
+        home && (area == Area.HERO || area == Area.MORE) -> size <= 9
+        home && area == Area.WALL -> firstGridItem(index,3) + 12 >= size
+        else -> area == Area.GRID && index >= size - 6
+    }
+}
+
+internal fun keepAccountPage(section: AccountFeed?, focused: String?, previous: List<Film>,
+                             result: AccountPage): Boolean =
+    section != AccountFeed.HISTORY && retainSelection(focused,previous,result)
 
 // If YouTube supplied recent videos but no directory, keep their real authors reachable.
 // Never borrow suggestions from Home, search, watch history or the guest's saved lists.
@@ -62,6 +77,8 @@ internal fun recentSubscriptionAuthors(videos: List<Film>): List<Film> = videos.
 internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     val group = h.group
     val retry = h.retry
+    val move = h.shelfMove
+    fun stillSelected() = h.group == group && h.retry == retry && h.shelfMove == move
     val section = personalShelf(group)
     val owner = when(h.page) {
         Page.COLLECTION -> h.collection
@@ -88,15 +105,16 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 token = result.next
                 if(token != null) delay(150)
             } while(token != null && seen.add(token) && seen.size < 150)
-            if(channels.isNotEmpty() && h.channel !in channels) h.channel = ""
             h.fetched["channels"] = channels.values.toList()
+            if(h.selectedChannel == null) h.channel = ""
         } catch(e: CancellationException) { throw e }
         catch(_: Exception) {
             h.channelsFailed = true
         } finally { h.channelsLoading = false }
     }
 
-    suspend fun loadPage(token: String?): AccountPage = nextAccountPage(token, home = group == "HOME") { next ->
+    suspend fun loadPage(token: String?, existing: Set<String> = emptySet()): AccountPage =
+        nextAccountPage(token, home = group == "HOME",existing = existing) { next ->
         if(owner != null) {
             // Some TV channel endpoints contain only the featured shelf. Prefer the
             // channel's public upload feed to unrelated shelves in that case.
@@ -104,9 +122,12 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 val rows = try { Catalog.videos(owner) }
                     catch(e: CancellationException) { throw e }
                     catch(_: Exception) { emptyList() }
-                if(rows.isNotEmpty()) return@nextAccountPage AccountPage(rows)
+                if(rows.isNotEmpty()) return@nextAccountPage AccountPage(subscriptionUploads(owner,rows))
             }
-            tv.collection(owner,next)
+            val page = tv.collection(owner,next)
+            if(owner.kind == Kind.CHANNEL && !owner.id.startsWith("tvtab:"))
+                page.copy(items=subscriptionUploads(owner,page.items,requireIdentity=true))
+            else page
         } else if(section == AccountFeed.SUBSCRIPTIONS && (next == null || next.startsWith("uploads/"))) {
             var error: Exception? = null
             if(next == null) {
@@ -116,15 +137,16 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 } catch(e: CancellationException) { throw e }
                 catch(e: LoginFailure) { throw e }
                 catch(e: Exception) { error = e }
-                if(h.subscriptions.isEmpty() && h.channelsLoading)
-                    snapshotFlow { !h.channelsLoading || h.subscriptions.size >= FEED_BATCH }.first { it }
             }
+            val start = next?.substringAfter('/')?.toIntOrNull() ?: 0
+            if(h.channelsLoading && h.fetched["channels"].orEmpty().size < start + FEED_BATCH)
+                snapshotFlow { !h.channelsLoading || h.fetched["channels"].orEmpty().size >= start + FEED_BATCH }.first { it }
             val channels = h.fetched["channels"].orEmpty()
             if(channels.isEmpty()) {
                 if(error != null || h.channelsFailed) throw (error ?: java.io.IOException())
                 return@nextAccountPage AccountPage(emptyList())
             }
-            val start = next?.substringAfter('/')?.toIntOrNull() ?: 0
+            if(start >= channels.size) return@nextAccountPage AccountPage(emptyList())
             val owners = channels.drop(start).take(FEED_BATCH)
             var posts: List<Film> = emptyList()
             val loaded = collectSubscriptions(owners,ProviderAccess(),{ channel,access ->
@@ -138,7 +160,22 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
 
     suspend fun display(result: AccountPage, append: Boolean) {
         val existing = if(!append) emptyList() else if(group == "HOME") h.online else h.fetched[group].orEmpty()
-        val items = (existing + result.items).distinctBy { it.key }
+        val items = withContext(Dispatchers.Default) {
+            val merged = (existing + result.items).distinctBy { it.key }
+            if(group.startsWith("subs/")) chronologicalSubscriptions(merged) else merged
+        }
+        currentCoroutineContext().ensureActive()
+        if(!stillSelected() || append && h.busy) return
+        if(!append && section == AccountFeed.HISTORY) {
+            val saved = h.selections[group]?.id
+            // A fresh history head must be visible even when the previous cursor was
+            // on a later page. Don't reinsert entries from the old account snapshot.
+            if(h.area == Area.LIST || items.none { it.key == saved }) h.selections.remove(group)
+        }
+        if(append && h.area in listOf(Area.WALL,Area.GRID)) {
+            val visible = h.grid()
+            h.select(visible,h.index(visible))
+        }
         if(group == "HOME") {
             h.online = items
             h.rank(resetHero = !append)
@@ -147,53 +184,76 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
                 if(h.origin == Area.WALL) h.origin = Area.HERO
             }
         } else {
-            h.fetched[group] = if(group.startsWith("subs/")) withContext(Dispatchers.Default) {
-                chronologicalSubscriptions(items)
-            } else items
+            h.fetched[group] = items
             if(group == "subs/all" && !append && h.channel != "" && h.selectedChannel == null) h.channel = ""
         }
         if(result.next == null || (append && items.size == existing.size)) h.continuations.remove(group)
         else h.continuations[group] = result.next
     }
 
-    LaunchedEffect(h,group,retry) {
+    LaunchedEffect(h,group,retry,move) {
         if(h.inChannel) return@LaunchedEffect
         h.failure = false
         h.accountError = ""
         h.busy = false
+        h.pagingFailure = null
         if(section == null && owner == null) return@LaunchedEffect
+        if(section == AccountFeed.HOME && h.hasHero && h.area == Area.WALL) return@LaunchedEffect
+        if(h.page == Page.SUBS && owner != null && Resource(Kind.CHANNEL,owner.id).valid) {
+            if(h.area == Area.GRID && !h.fetched[group].isNullOrEmpty()) return@LaunchedEffect
+            h.uploadArchive = null
+        }
         h.busy = true
         try {
             if(owner != null) delay(160)
-            val result = loadPage(null)
+            val result = if(section == AccountFeed.HISTORY) tv.historyPage() else loadPage(null)
             ensureActive()
-            if(h.group != group) return@LaunchedEffect
+            if(!stillSelected()) return@LaunchedEffect
             val maintain = if(group == "HOME") h.online else h.fetched[group].orEmpty()
             val focused = h.selections[group]?.id
             // Returning from playback shouldn't lose a card on a later page.
-            if(!retainSelection(focused,maintain,result))
+            if(!keepAccountPage(section,focused,maintain,result))
                 display(result,false)
+            if(!stillSelected()) return@LaunchedEffect
+            if(section == AccountFeed.HISTORY) {
+                if(!h.lib.flag("youtubeHistory",false)) {
+                    h.message = "Отправка просмотров выключена в настройках аккаунта"
+                } else when(tv.historyStatus.value) {
+                    HistoryState.DENIED, HistoryState.ACCOUNT, HistoryState.MISMATCH,
+                    HistoryState.UNAVAILABLE, HistoryState.FAILED, HistoryState.PLAYER ->
+                        h.message = "Не удалось записать просмотр. Подробности в настройках аккаунта"
+                    else -> Unit
+                }
+            }
             if(group == "HOME" && !h.hasHero) h.failure = true
             if(h.area == Area.GRID && h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION) && h.grid().isEmpty()) h.area = Area.LIST
         } catch(e: CancellationException) { throw e }
         catch(e: Exception) {
-            if(h.group == group) {
+            ensureActive()
+            if(stillSelected()) {
                 h.failure = true
                 h.accountError = problem(e)
                 if(h.grid().isNotEmpty()) h.message = h.accountError
             }
-        } finally { if(h.group == group) h.busy = false }
+        } finally { if(isActive && stillSelected()) h.busy = false }
     }
     val data = h.grid()
     val cursor = h.continuations[group]
-    val atEnd = h.area in listOf(Area.WALL,Area.GRID) && data.isNotEmpty() && h.index(data) >= data.size - 6
-    LaunchedEffect(h,group,cursor,atEnd,h.busy) {
-        if(h.inChannel || h.busy || !atEnd || cursor == null || h.failure) return@LaunchedEffect
+    val atEnd = needNextPage(h.area,group == "HOME",data.size,h.index(data))
+    LaunchedEffect(h,group,cursor,atEnd,h.busy,h.pagingFailure,retry,move) {
+        if(h.inChannel || h.busy || !atEnd || cursor == null || h.failure || h.pagingFailure == group) return@LaunchedEffect
         try {
-            val result = loadPage(cursor)
+            val existing = if(group == "HOME") h.online else h.fetched[group].orEmpty()
+            val result = loadPage(cursor,existing.mapTo(hashSetOf()) { it.key })
             ensureActive()
-            if(h.group == group) display(result,true)
+            if(stillSelected() && h.continuations[group] == cursor) display(result,true)
         } catch(e: CancellationException) { throw e }
-        catch(e: Exception) { h.message = problem(e) }
+        catch(e: Exception) {
+            ensureActive()
+            if(stillSelected()) {
+                h.pagingFailure = group
+                h.message = "Не удалось загрузить ещё. Нажмите ↓ у края списка."
+            }
+        }
     }
 }

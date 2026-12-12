@@ -80,7 +80,7 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sp
             Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.41f).fillMaxHeight().background(Base),
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(350.dp,490.dp)) {
-                    Discussion(s.film,s::suspendPlayback) { s.panel = NativePanel.HIDDEN }
+                    Discussion(s.film,s.discussion,s::suspendPlayback,s::transportKey,s::finishReading)
                 }
             }
         }
@@ -142,16 +142,14 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
                 if (s.live) TransportText(if(s.liveDelay == 0L) "В ЭФИРЕ" else "С ЗАДЕРЖКОЙ", 12, bold = true,
                     modifier = Modifier.background(if(s.liveDelay == 0L) Color(0xFFE8203B) else Color(0xFF534239),
                         RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
-                else Box(Modifier.size(29.dp).background(Color(0xFF363B42),CircleShape), contentAlignment = Alignment.Center) {
-                    TransportText(s.film.author.take(1),15,bold = true)
-                }
-                TransportText(s.film.author,16,bold = true,modifier = Modifier.weight(1f))
+                if (s.byline.youtube) Avatar(s.byline,30)
+                TransportText(s.byline.author,16,bold = true,modifier = Modifier.weight(1f))
                 s.chapters.getOrNull(s.currentChapter())?.let {
                     TransportText("${it.title}  ↓",14,bold = true,modifier = Modifier.widthIn(max = 346.dp)
                         .background(Color(0xD91B1D1F),CircleShape).padding(13.dp,6.dp))
                 }
             }
-            TransportText(s.film.title,27,bold = true,lines = 2)
+            TransportText(s.byline.title,27,bold = true,lines = 2)
         }
         if (s.duration > 0) {
             Timeline(if (seeking) s.cursor else s.position, s.duration, markers,
@@ -234,15 +232,17 @@ private fun Group(s: NativeSession, actions: List<NativeAction>, modifier: Modif
 @Composable
 private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
     val selected = s.command == action
+    val compact = s.live && s.chatOn
     val color = if (selected) ink else foreground
     val language = s.activeLanguage(action)
     val name = if (action == PLAY) {
         if (s.playing) "Пауза" else "Воспроизвести"
-    } else if (language != null) "${action.title}, ${language.description}" else action.title
+    } else if (action == CHANNEL) "Открыть канал ${s.byline.author}"
+    else if (language != null) "${action.title}, ${language.description}" else action.title
     val label = when (action) {
         QUALITY -> if (s.height > 0) "${s.height}p" else "Авто"
         SAVE -> if (s.saved) "Сохранено" else "Сохранить"
-        EDGE -> action.title
+        CHANNEL, EDGE -> action.title
         SPEED -> if (s.speed != 1f) speedLabel(s.speed) else ""
         CHAT -> action.title
         DIM -> if (s.dim) "Светлее" else "Темнее"
@@ -264,9 +264,13 @@ private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
                         if (selected) ink else if (enabled) mint else muted, enabled)
                 }
             }
-            label.isNotEmpty() -> TransportText(label, 14,
+            action == DIM && compact -> Canvas(Modifier.size(19.dp)) {
+                drawCircle(color, style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx()))
+                drawArc(color, if (s.dim) 90f else -90f, 180f, true)
+            }
+            label.isNotEmpty() -> TransportText(label, if (compact) 13 else 14,
                 if(action == CHAT && s.chatOn && !selected) mint else color, true,
-                Modifier.padding(horizontal = if(s.live && s.chatOn) 10.dp else 13.dp))
+                Modifier.padding(horizontal = if(compact) 8.dp else 13.dp))
             action == DETAILS -> {
                 Canvas(Modifier.size(19.dp)) {
                     drawCircle(color, style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx()))
@@ -388,16 +392,29 @@ private fun TrackChoiceRow(s: NativeSession, index: Int, languages: Boolean, enl
 
 @Composable
 private fun BoxScope.Details(s: NativeSession) {
-    val scroll = rememberScrollState()
+    val scroll = rememberScrollState(s.infoScroll)
+    val font = readingSizes[LocalLibrary.current.readingSize]
+    val film = s.byline
+    val description = remember(s.description, s.chapters, film.title) {
+        descriptionForReading(film.title,s.description,s.chapters)
+    }
     LaunchedEffect(s.infoScroll) { scroll.scrollTo(s.infoScroll) }
-    SideEffect { s.infoMax = scroll.maxValue }
+    val limit = scroll.maxValue
+    SideEffect { s.infoMax = limit.takeUnless { it == Int.MAX_VALUE } ?: 0 }
     Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.41f)
         .background(ink).padding(30.dp, 40.dp).onSizeChanged { s.infoStep = it.height * 3 / 4 }
         .verticalScroll(scroll),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        TransportText(s.film.author, 16, muted, true)
-        TransportText(s.film.title, 22, bold = true,lines = Int.MAX_VALUE)
-        if (s.description.isNotBlank()) TransportText(s.description,17,lines = Int.MAX_VALUE)
-        if (s.duration > 0) TransportText(stamp(s.duration),15,muted)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (film.youtube) Avatar(film,38)
+            Column(Modifier.weight(1f)) {
+                TransportText(film.author, 16, bold = true)
+                val metadata = listOf(film.publishedText.ifBlank { ageOf(film) },
+                    if (s.duration > 0 && !s.live) stamp(s.duration) else "").filter { it.isNotBlank() }
+                if (metadata.isNotEmpty()) TransportText(metadata.joinToString("  ·  "),13,muted)
+            }
+        }
+        TransportText(film.title, 22, bold = true,lines = Int.MAX_VALUE)
+        if (description.isNotBlank()) TransportText(description,font,lines = Int.MAX_VALUE)
     }
 }
 

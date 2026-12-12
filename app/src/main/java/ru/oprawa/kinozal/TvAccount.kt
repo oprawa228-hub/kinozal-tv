@@ -5,7 +5,6 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.evaluate
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -27,7 +26,7 @@ private const val PUBLIC_CHANNEL = ROOT + "browse"
 private const val ACCOUNT_SEARCH = ROOT + "search"
 private const val HISTORY_PLAYER = ROOT + "player?fields=videoDetails(videoId,lengthSeconds),playbackTracking,playabilityStatus.status,responseContext.mainAppWebResponseContext.loggedOut"
 private const val NEXT = ROOT + "next"
-private const val BYLINE = NEXT + "?fields=contents.singleColumnWatchNextResults.results.results.contents.itemSectionRenderer.contents.videoMetadataRenderer(owner.videoOwnerRenderer(thumbnail,title,navigationEndpoint.browseEndpoint.browseId),dateText)"
+private const val BYLINE = NEXT + "?fields=contents.singleColumnWatchNextResults.results.results.contents.itemSectionRenderer.contents.videoMetadataRenderer(owner.videoOwnerRenderer(thumbnail,title,navigationEndpoint.browseEndpoint.browseId),dateText,title,videoId)"
 internal const val WEB_VERSION = "2.20260623.01.00"
 internal const val TV_VERSION = "7.20260311.12.00"
 private const val DEVICE = "/o/oauth2/device/code"
@@ -74,7 +73,8 @@ private fun exchange(target: String, json: String, bearer: String? = null, web: 
     if (bearer == null) check(publicVideo || tvLoginAddress(target,json.isNotEmpty()) ||
         (web && target == "https://www.youtube.com/" && json.isEmpty()))
     else if(json.isEmpty()) check(isHistoryTarget(target))
-    else check(target == HISTORY_PLAYER || target == ACCOUNT_SEARCH || accountReads.any { target == ROOT + it })
+    else check(target == HISTORY_PLAYER || target == NEXT || target == ACCOUNT_SEARCH ||
+        accountReads.any { target == ROOT + it } || AccountAction.entries.any { target == ROOT + it.resourcePath })
     if(page != null) check(bearer != null && validAccountPageId(page))
     val url = URI(target).toURL()
     val connection = url.openConnection() as HttpsURLConnection
@@ -83,8 +83,8 @@ private fun exchange(target: String, json: String, bearer: String? = null, web: 
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 9000
         connection.readTimeout = 14000
-        connection.setRequestProperty("User-Agent",if (web) "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36" else TV_AGENT)
-        connection.setRequestProperty("Accept-Language", if(bearer == null && !publicVideo) "en-US" else "ru")
+        connection.setRequestProperty("User-Agent",if (tvConfig?.version == HISTORY_TV_VERSION) HISTORY_TV_AGENT else if (web) "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36" else TV_AGENT)
+        connection.setRequestProperty("Accept-Language", if(bearer == null && !publicVideo) "en-US" else "ru-RU,ru;q=0.9")
         connection.setRequestProperty("Referer", if (web) "https://www.youtube.com/" else "https://www.youtube.com/tv")
         if(bearer != null) connection.setRequestProperty("Authorization","Bearer $bearer")
         if(page != null) connection.setRequestProperty("X-Goog-PageId",page)
@@ -141,8 +141,31 @@ internal suspend fun publicVideoData(id: String, byline: Boolean): JSONObject = 
     JSONObject(raw.substring(3)).getJSONObject("contents").getJSONObject("singleColumnWatchNextResults")
 }
 
+// Dedicated read path: a caller cannot supply a URL or an account-changing action.
+internal fun nextQuery(query: JSONObject): JSONObject {
+    val video = query.opt("videoId") as? String
+    val token = query.opt("continuation") as? String
+    require(video != null || token != null)
+    val result = JSONObject()
+    if(video != null) {
+        require(Resource(Kind.VIDEO,video).valid)
+        result.put("videoId",video)
+    }
+    if(token != null) {
+        require(token.length in 1..65536 && token.none { it.isWhitespace() || it.isISOControl() })
+        result.put("continuation",token)
+    }
+    return result
+}
+
+internal suspend fun publicNext(query: JSONObject): JSONObject = runInterruptible(Dispatchers.IO) {
+    val raw = exchange(NEXT,accountBody(nextQuery(query)).toString())
+    if(!raw.startsWith("200")) throw IOException()
+    JSONObject(raw.substring(3))
+}
+
 internal fun accountBody(body: JSONObject, web: Boolean = false): JSONObject {
-    val client = JSONObject().put("hl","ru")
+    val client = JSONObject().put("hl","ru").put("gl","RU")
     if(web) client.put("clientName","WEB").put("clientVersion",WEB_VERSION).put("platform","DESKTOP")
     else client.put("clientName","TVHTML5").put("clientVersion",TV_VERSION).put("clientScreen","WATCH").put("platform","TV")
     if(web && body.optString("browseId")=="FEsubscriptions")
@@ -204,6 +227,7 @@ internal class TvAccount(context: Context) {
     @Volatile private var viewer: String? = null
     @Volatile private var latest: Any? = null
     @Volatile private var lastVideo: String? = null
+    @Volatile private var historyWorker: Job? = null
 
     private suspend fun playerConfig(web: Boolean): TvPlaybackConfig = configLock.withLock {
         val existing = configs[web]
@@ -229,6 +253,7 @@ internal class TvAccount(context: Context) {
     @Synchronized fun resetHistory() {
         latest = null
         lastVideo = null
+        historyWorker = null
         watchScope.cancel()
         watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         status.value = HistoryState.READY
@@ -336,9 +361,58 @@ internal class TvAccount(context: Context) {
     internal suspend fun readWebAccount(path: String, body: JSONObject): JSONObject =
         withContext(Dispatchers.Default) { request(path,body,true) }
 
-    private suspend fun request(path: String, query: JSONObject, web: Boolean): JSONObject {
+    internal suspend fun watchNext(query: JSONObject, web: Boolean): JSONObject =
+        withContext(Dispatchers.Default) {
+            val session = generation
+            if(web && !sameHistoryChannel(activeToken().page,::readAccount,::readWebAccount))
+                throw AccountSignInRequired()
+            if(session != generation) throw CancellationException()
+            authorizedRead(NEXT,nextQuery(query),web)
+        }
+
+    suspend fun button(item: Film): AccountButton? = withContext(Dispatchers.Default) {
+        require(item.youtube && Resource(item.kind,item.id).valid)
+        when(item.kind) {
+            Kind.CHANNEL -> subscriptionButton(readAccount("browse",JSONObject().put("browseId",item.id)),item.id)
+            Kind.VIDEO -> likeButton(watchNext(JSONObject().put("videoId",item.id),false),item.id)
+            Kind.PLAYLIST -> null
+        }
+    }
+
+    // Called only after explicit confirmation. Re-read the button, reject a stale
+    // action and serialize the one write with changes to the signed-in channel.
+    suspend fun changeButton(item: Film, expected: AccountAction, revision: Long): Boolean =
+        withContext(Dispatchers.Default) {
+            if(generation != revision) throw CancellationException()
+            confirmAction(item,expected,::button) { fresh ->
+                val active = activeToken()
+                if(generation != revision) throw CancellationException()
+                if(active.page != null && !confirmed(active,AccountProfile(AccountIdentity("","",""),active.page,false)))
+                    throw AccountSignInRequired()
+                lock.withLock {
+                    if(generation != revision || active !== access) throw CancellationException()
+                    val url = ROOT + expected.resourcePath
+                    val json = accountBody(fresh.payload).toString()
+                    val raw = runInterruptible(Dispatchers.IO) {
+                        exchange(url,json,active.token,false,active.page)
+                    }
+                    if(!raw.startsWith("200")) throw IOException()
+                    val data = JSONObject(raw.substring(3))
+                    if(data.has("error") || data.optJSONObject("responseContext")
+                            ?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut") == true)
+                        throw IOException()
+                }
+            }.also { changed ->
+                if(generation != revision) throw CancellationException()
+                if(changed && item.kind == Kind.CHANNEL) tabs.clear()
+            }
+        }
+
+    private suspend fun request(path: String, query: JSONObject, web: Boolean): JSONObject =
+        authorizedRead(accountTarget(path),query,web)
+
+    private suspend fun authorizedRead(url: String, query: JSONObject, web: Boolean): JSONObject {
         val session = generation
-        val url = accountTarget(path)
         val payload = accountBody(query,web).toString()
         var token = activeToken()
         repeat(2) { attempt ->
@@ -355,7 +429,7 @@ internal class TvAccount(context: Context) {
                 } }
                 return response
             }
-            if (web || path != "browse" || (status != 401 && !signedOut)) throw IOException()
+            if (web || url !in setOf(ROOT + "browse",NEXT) || (status != 401 && !signedOut)) throw IOException()
             if(query.optString("browseId")=="FEchannels") throw AccountSignInRequired()
             if (attempt == 0) token = activeToken(token)
         }
@@ -413,7 +487,7 @@ internal class TvAccount(context: Context) {
         }
     }
 
-    fun watchReporter(videoId: String): suspend (WatchEvent) -> Unit {
+    internal fun watchReporter(videoId: String): suspend (WatchEvent) -> Unit {
         require(Resource(Kind.VIDEO,videoId).valid)
         val session = generation
         val scope = watchScope
@@ -425,6 +499,7 @@ internal class TvAccount(context: Context) {
         }
         val owner = Any()
         val visitor = viewer
+        var live = false
         var client = TvPlaybackConfig()
         fun update(value: HistoryState) = synchronized(this) {
             if(generation == session && scope === watchScope && scope.isActive && latest === owner) status.value = value
@@ -433,8 +508,9 @@ internal class TvAccount(context: Context) {
             var active = credentials()
             if(active.page != null && !confirmed(active,AccountProfile(AccountIdentity("","",""),active.page,false)))
                 throw HistoryIssue(HistoryState.ACCOUNT)
-            suspend fun metadata(web: Boolean): JSONObject {
-                client = playerConfig(web)
+            suspend fun metadata(config: TvPlaybackConfig): JSONObject {
+                client = config
+                val web = config.web
                 active = credentials()
                 val requestVisitor = if(web) null else visitor
                 val payload = historyBody(videoId,nonce,client,requestVisitor).toString()
@@ -449,16 +525,20 @@ internal class TvAccount(context: Context) {
                     active = credentials()
                     raw = load()
                 }
-                return readHistoryPlayer(raw,videoId)
+                val tracking = readHistoryPlayer(raw,videoId)
+                return pairedTracking(tracking,videoId,allowLive = live)
             }
-            historyMetadata({ metadata(false) },{
+            historyMetadata({
+                val tv = playerConfig(false)
+                tvHistoryMetadata(tv,::metadata)
+            },{
                 val page = credentials().page
                 sameHistoryChannel(page,::readAccount,::readWebAccount)
-            },{ metadata(true) })
+            },{ metadata(playerConfig(true)) })
         },send = { url ->
             val active = credentials()
             val result = runInterruptible(Dispatchers.IO) {
-                exchange(url,"",active.token,client.web,active.page,client,if(client.web) null else visitor)
+                exchange(watchRecord(url),"",active.token,client.web,active.page,client,if(client.web) null else visitor)
             }
             val code = result.take(3).toInt()
             if(code == 401 || code == 403) throw HistoryIssue(HistoryState.DENIED)
@@ -466,10 +546,13 @@ internal class TvAccount(context: Context) {
         },version = { client.version })
         return { event ->
             try {
+                val job = currentCoroutineContext()[Job]
                 if(event.first) synchronized(this) {
                     if(generation != session || scope !== watchScope || !scope.isActive) throw CancellationException()
+                    live = event.live
                     latest = owner
                     lastVideo = videoId
+                    historyWorker = job
                 }
                 update(HistoryState.SENDING)
                 sender.report(event)
@@ -487,27 +570,47 @@ internal class TvAccount(context: Context) {
         }
     }
 
-    // Only on opening the account screen. An HTTP success is not a history observation.
-    suspend fun verifyHistory() {
-        val owner = latest ?: return
-        val id = lastVideo ?: return
-        val state = withTimeoutOrNull(15000) { status.first { it != HistoryState.SENDING } } ?: return
-        if(state !in listOf(HistoryState.RECEIVED,HistoryState.UNREADABLE,HistoryState.ABSENT,HistoryState.LISTED)) return
-        synchronized(this) {
-            if(latest !== owner || status.value != state) return
-            status.value = HistoryState.CHECKING
+    // The Library and account settings observe the same remote feed. No optimistic
+    // entry is inserted. Allow the last player to finish handing off its position.
+    suspend fun historyPage(): AccountPage {
+        val session = generation
+        val owner = latest
+        val job = historyWorker
+        if(owner != null && job != null) withTimeoutOrNull(4500) { job.join() }
+        val state = status.value
+        val video = synchronized(this) {
+            if(generation != session) throw CancellationException()
+            if(owner != null && owner === latest && status.value == state &&
+                state in setOf(HistoryState.RECEIVED,HistoryState.UNREADABLE,HistoryState.ABSENT,HistoryState.LISTED)) {
+                status.value = HistoryState.CHECKING
+                lastVideo
+            } else null
         }
         var result = state
         try {
-            val page = nextAccountPage(null) { cursor -> fetch(AccountFeed.HISTORY,cursor) }
-            result = historyResult(page.items,id)
+            val page = observedHistory(video) {
+                nextAccountPage(null) { cursor ->
+                    if(session != generation) throw CancellationException()
+                    fetch(AccountFeed.HISTORY,cursor)
+                }
+            }
+            if(session != generation) throw CancellationException()
+            if(video != null) result = historyResult(page.items,video)
+            return page
         } catch(e: CancellationException) { throw e }
-        catch(_: Exception) { result = HistoryState.UNREADABLE }
+        catch(e: Exception) { result = HistoryState.UNREADABLE; throw e }
         finally {
             synchronized(this) {
-                if(latest === owner && status.value == HistoryState.CHECKING) status.value = result
+                if(video != null && latest === owner && status.value == HistoryState.CHECKING) status.value = result
             }
         }
+    }
+
+    suspend fun verifyHistory() {
+        if(latest == null) return
+        try { historyPage() }
+        catch(e: CancellationException) { throw e }
+        catch(_: Exception) { /* Already reflected in historyStatus. */ }
     }
 
     suspend fun fetch(feed: AccountFeed, next: String? = null): AccountPage =

@@ -2,11 +2,14 @@ package ru.oprawa.kinozal
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
 private val portraits = Semaphore(3)
+private val cardLocks = Array(64) { Mutex() }
 
 private fun JSONObject.caption(): String = optString("simpleText").ifBlank {
     optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty()
@@ -24,7 +27,8 @@ internal fun completeByline(f: Film, data: JSONObject): Film {
             val images = owner.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
             val art = images?.optJSONObject(images.length()-1)?.optString("url").orEmpty()
             val thumb = posterRequest(Film(id,"","",kind=Kind.CHANNEL,thumb=art))?.primary.orEmpty()
-            return f.copy(channelId=id,
+            val label = if(meta.optString("videoId") == f.id) meta.optJSONObject("title")?.caption() else null
+            return f.copy(channelId=id, title = localizedVideoTitle(f.title,label),
                 author = owner.optJSONObject("title")?.caption().orEmpty().ifBlank { f.author },
                 authorThumb = f.authorThumb.ifBlank { thumb },
                 publishedText = f.publishedText.ifBlank { meta.optJSONObject("dateText")?.caption().orEmpty() })
@@ -33,25 +37,44 @@ internal fun completeByline(f: Film, data: JSONObject): Film {
     return f
 }
 
-// Resolve only visible cards after the remote settles. No account data or tokens leave this screen.
+// Enrichment must never overwrite a refreshed, translated title or newer feed metadata.
+internal fun Film.withCardDetails(extra: Film?): Film {
+    if(extra == null || extra.key != key || extra === this ||
+        channelId.isNotBlank() && extra.channelId.isNotBlank() && extra.channelId != channelId) return this
+    val russian = extra.title.takeIf { it.hasRussian() && !title.hasRussian() }
+    return copy(title = russian ?: title, author = author.ifBlank { extra.author }, channelId = channelId.ifBlank { extra.channelId },
+        authorThumb = authorThumb.ifBlank { extra.authorThumb },
+        publishedText = publishedText.ifBlank { extra.publishedText })
+}
+
+private fun Film.needsDetails() = youtube && kind == Kind.VIDEO && !short &&
+    (authorThumb.isBlank() || author.isBlank() || !live && published == 0L && publishedText.isBlank())
+
+// A card can become visible in the middle of preloading. Both paths join the same lookup
+// and retain only the public byline in this profile's in-memory cache.
+internal suspend fun resolveCardDetails(h: HomeState, film: Film): Film {
+    if(!film.needsDetails()) return film
+    val lockId = film.channelId.ifBlank { film.id }
+    return cardLocks[lockId.hashCode() and 63].withLock {
+        if(h.metadata[film.key] == null && h.detailed(film).needsDetails()) {
+            try {
+                val fresh = portraits.withPermit { completeByline(film,publicVideoData(film.id,true)) }
+                currentCoroutineContext().ensureActive()
+                h.rememberDetails(fresh)
+            } catch(e: CancellationException) { throw e }
+            catch(_: Exception) { currentCoroutineContext().ensureActive() }
+        }
+        h.detailed(film)
+    }
+}
+
 @Composable
 internal fun CardDetails(h: HomeState, film: Film): Film {
-    if(!film.youtube || film.kind != Kind.VIDEO || film.short) return film
-    val known = h.metadata[film.key]
-    val missing = film.authorThumb.isBlank() || film.author.isBlank() ||
-        (!film.live && film.published == 0L && film.publishedText.isBlank())
-    if(!missing) return film
+    if(!film.needsDetails()) return film
     LaunchedEffect(h,film) {
-        if(known != null) return@LaunchedEffect
+        if(h.metadata[film.key] != null) return@LaunchedEffect
         delay(380)
-        try {
-            val fresh = portraits.withPermit { completeByline(film,publicVideoData(film.id,true)) }
-            ensureActive()
-            if(h.metadata.size >= 180) h.metadata.keys.firstOrNull()?.let { h.metadata.remove(it) }
-            h.metadata[film.key] = fresh
-        } catch(e: CancellationException) { throw e }
-        catch(_: Exception) { /* Keep the original label and initials. */ }
+        resolveCardDetails(h,film)
     }
-    return known?.let { film.copy(author=it.author.ifBlank { film.author }, channelId=it.channelId.ifBlank { film.channelId },
-        authorThumb=it.authorThumb.ifBlank { film.authorThumb }, publishedText=film.publishedText.ifBlank { it.publishedText }) } ?: film
+    return h.detailed(film)
 }

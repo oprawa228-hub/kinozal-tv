@@ -25,6 +25,7 @@ private fun Feeds(h: HomeState) {
         .distinctBy { it.id }.take(4)
     val access = lib.access
     LaunchedEffect(h,h.retry,authors,access) {
+        if(h.leavePlayerChannel != null) return@LaunchedEffect
         val t = clockMs()
         try {
             h.feedFailed = false
@@ -40,6 +41,7 @@ private fun Feeds(h: HomeState) {
         catch(e: Exception) { h.feedFailed = true; report("catalog failed ${e.javaClass.simpleName}") }
     }
     val current = h.group
+    val move = h.shelfMove
     val owners = h.subscriptions
     LaunchedEffect(owners) {
         if(h.previousOwners == owners) return@LaunchedEffect
@@ -50,15 +52,19 @@ private fun Feeds(h: HomeState) {
         h.fetched.remove("subs/all")
     }
     LaunchedEffect(h.area,h.page,h.grid().size) {
-        if(h.inChannel) h.collectionAction = h.collectionAction.coerceIn(0,h.channelActions.lastIndex)
         if(h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION) && h.area == Area.GRID && h.grid().isEmpty()) h.area = Area.LIST
         if(h.area == Area.WALL && h.picks().isEmpty()) h.home()
     }
-    LaunchedEffect(current,owners,h.retry,access) {
+    LaunchedEffect(current,owners,h.retry,access,move) {
         // ChannelContent owns all channel requests and their loading/error state.
         if(h.inChannel) return@LaunchedEffect
         h.failure = false
         h.busy = false
+        h.pagingFailure = null
+        if(h.page == Page.SUBS && h.selectedChannel != null) {
+            if(h.area == Area.GRID && !h.fetched[current].isNullOrEmpty()) return@LaunchedEffect
+            h.uploadArchive = null
+        }
         val toLoad: List<Film> = when(h.page) {
             Page.COLLECTION -> listOfNotNull(h.collection)
             Page.SUBS -> if(current == "subs/actions") emptyList() else h.selectedChannel?.let(::listOf) ?: owners
@@ -73,9 +79,10 @@ private fun Feeds(h: HomeState) {
                 val page = owners.drop(start).take(FEED_BATCH)
                 val previous = if(start == 0) emptyList() else h.fetched[current].orEmpty()
                 val success = subscriptionFeed(page,access) { batch ->
-                    if(h.group == current) h.fetched[current] = newestVideos(previous + batch)
+                    if(h.group == current && move == h.shelfMove) h.fetched[current] = newestVideos(previous + batch)
                 }
                 ensureActive()
+                if(current != h.group || move != h.shelfMove) return@LaunchedEffect
                 h.failure = !success
                 if(success) {
                     h.loadedOwners = start + page.size
@@ -93,15 +100,16 @@ private fun Feeds(h: HomeState) {
                 }.awaitAll()
             }.filterNotNull()
             ensureActive()
-            if(current != h.group) return@LaunchedEffect
+            if(current != h.group || move != h.shelfMove) return@LaunchedEffect
             h.failure = rows.isEmpty()
             if(!h.failure) {
                 val unique = rows.flatten().distinctBy { it.id }
                 h.fetched[current] = if(h.collection?.kind == Kind.PLAYLIST && h.page == Page.COLLECTION) unique
+                    else if(h.page == Page.SUBS) subscriptionUploads(toLoad.single(),unique)
                     else unique.sortedByDescending { it.published }
                 if(unique.isEmpty() && h.area == Area.GRID) h.area = Area.LIST
             }
-        } finally { if(current == h.group) h.busy = false }
+        } finally { if(isActive && current == h.group && move == h.shelfMove) h.busy = false }
     }
     LaunchedEffect(h.message) {
         if (h.message.isNotEmpty()) { delay(2700); h.message = "" }
@@ -131,7 +139,15 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
     }
     ChannelContent(h)
     if(h.connected) PersonalFeeds(h,tv) else Feeds(h)
-    if(h.page == Page.HOME) HomeDiscovery(h)
+    MoreSubscriptionUploads(h)
+    if(h.page == Page.HOME) {
+        HomeDiscovery(h)
+        if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null) {
+            val items = h.picks()
+            val wall = h.area == Area.WALL
+            PrefetchCards(h,items,if(wall) firstGridItem(h.index(items),3) else 0,if(wall) 6 else 3,6)
+        }
+    }
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
     val fromSettings = h.area in listOf(Area.SETTINGS,Area.EDIT_PINS,Area.EDIT_SECTIONS) || h.area==Area.FIND && h.fromSettings
     Box(Modifier.fillMaxSize().background(Base)) {
@@ -197,6 +213,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                 Label(h.message,15,White,true,modifier=Modifier.align(Alignment.TopCenter).padding(top=14.dp)
                     .background(Panel,CircleShape).padding(horizontal=20.dp,vertical=10.dp))
             }
+            if(h.connected && h.inChannel) h.collection?.let { AccountFollow(h,it,h.channelScreen) }
         }
     }
 }
@@ -327,7 +344,7 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
     val items = h.grid()
     val index = h.index(items)
     val active = h.area in listOf(Area.WALL,Area.GRID)
-    val first = ((index/columns)-1).coerceAtLeast(0)*columns
+    val first = firstGridItem(index,columns)
     Column(Modifier.fillMaxSize().background(Base).padding(start=25.dp,top=15.dp,end=30.dp)) {
         if (h.inChannel) Spacer(Modifier.height((ChannelTop - 15).dp))
         else {

@@ -62,6 +62,24 @@ internal fun interface PlayerInput {
     fun press(button: PlayerButton, heldMs: Long): Boolean
 }
 
+/** Only undo a pause we initiated. User transport commands and leaving the app take priority. */
+internal class ReadingPause {
+    private var resume = false
+
+    fun enter(enabled: Boolean, playing: Boolean, live: Boolean): Boolean {
+        resume = enabled && playing && !live
+        return resume
+    }
+
+    fun cancel() { resume = false }
+
+    fun leave(ended: Boolean): Boolean {
+        val shouldPlay = resume && !ended
+        cancel()
+        return shouldPlay
+    }
+}
+
 // Physical key repeats differ across TV remotes. One timer belongs to the original
 // player only, and key-up stops it without ever committing the selection.
 internal class PlayerHold {
