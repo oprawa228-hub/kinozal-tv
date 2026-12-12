@@ -16,6 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -25,7 +27,7 @@ import ru.oprawa.kinozal.NativeAction.*
 @Composable
 internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         tube: TubePlayback? = null, reload: (() -> Unit)? = null,
-        switchShort: (Int) -> Boolean = { false }, guide: () -> Unit) {
+        switchShort: (Int) -> Boolean = { false }, recover: (() -> Unit)? = null, guide: () -> Unit) {
     val context = LocalContext.current
     val session = remember(film, library, tube) { NativeSession(context, film, library, tube) }
     if (tube != null && !film.live) BindTubeFrames(session, tube.frames)
@@ -35,6 +37,9 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
     val hasChat = film.live && !tube?.chatToken.isNullOrEmpty()
     val showChat = hasChat && chat.hasPanel && session.panel == NativePanel.HIDDEN && session.error == null
     if (hasChat) ChatSubscription(chat,film.id,tube.chatToken.orEmpty(), visible && session.error == null && !session.ended)
+    LaunchedEffect(session, session.requestAlternate, visible) {
+        if (visible && !session.disposed && session.requestAlternate) recover?.invoke()
+    }
     val next by rememberUpdatedState(switchShort)
     LaunchedEffect(session.ended, visible, session.panel) {
         if (film.short && session.ended && visible && session.panel == NativePanel.HIDDEN) {
@@ -148,10 +153,19 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         .setAudioAttributes(AudioAttributes.DEFAULT, true)
         .setHandleAudioBecomingNoisy(true)
         .build()
+    private val transport = tube?.transport
+    private val direct = transport?.direct
     private val source = MediaItem.Builder().setMediaId(film.id)
-        .setUri(tube?.manifest ?: film.stream.ifBlank { "android.resource://${context.packageName}/raw/iceland" })
-        .apply { if (tube != null) setMimeType(MimeTypes.APPLICATION_M3U8) }
+        .setUri(transport?.hls ?: direct?.url ?: film.stream.ifBlank { "android.resource://${context.packageName}/raw/iceland" })
+        .apply { if (transport?.hls != null) setMimeType(MimeTypes.APPLICATION_M3U8) }
         .build()
+    private val paired = direct?.audioUrl?.let { url ->
+        val factory = DefaultMediaSourceFactory(context.applicationContext)
+        val audioItem = MediaItem.Builder().setMediaId(film.id).setUri(url).build()
+        MergingMediaSource(true, true, factory.createMediaSource(source), factory.createMediaSource(audioItem))
+    }
+    var requestAlternate by mutableStateOf(false)
+        private set
     private var started = clockMs()
     private var lastSave = started
     private var lastInput = started
@@ -221,7 +235,8 @@ internal class NativeSession(context: Context, val film: Film, private val libra
                 .setMaxVideoSize(Int.MAX_VALUE, cap).build()
             report("Media3 preferredHeight=$cap")
         }
-        player.setMediaItem(source, start)
+        if (paired == null) player.setMediaItem(source, start)
+        else player.setMediaSource(paired, start)
         report("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
         player.prepare()
         player.play()
@@ -303,6 +318,11 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             quality = previousQuality
             notifyUser("Дорожка недоступна. Возвращаем прежнюю")
             player.prepare()
+            return
+        }
+        if (!firstFrame && transport?.recovery != null && !disposed && !requestAlternate) {
+            requestAlternate = true
+            report("Media3 initial failure, retry with ${transport.recovery}")
             return
         }
         this.error = when (error.errorCode) {

@@ -21,7 +21,7 @@ import ru.oprawa.kinozal.Setting.*
 internal enum class Setting(val title: String) {
     CLOCK("Часы"), MOTION("Переходы"), SECTIONS("Разделы меню"), PINS("Закреплённые каналы"),
     HIDDEN("Скрытые видео и каналы"), LARGE("Крупный текст"),
-    RESUME("Продолжать просмотр"), TIMEOUT("Скрывать панель"), QUALITY("Качество видео"),
+    RESUME("Продолжать просмотр"), TIMEOUT("Скрывать панель"), QUALITY("Качество видео"), DIRECT("Прямой поток"),
     READ_SIZE("Текст комментариев"), READ_AVATARS("Аватары"), RANK("Порядок комментариев"),
     CHAT("Показывать чат"), CHAT_SIZE("Размер текста"), CHAT_ICONS("Аватары"),
     REPEAT("После окончания"), AHEAD("Загружать обложку"),
@@ -33,7 +33,7 @@ internal enum class Setting(val title: String) {
 
 internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     HOME("Главная и меню", CLOCK, MOTION, SECTIONS, PINS, HIDDEN, LARGE),
-    PLAYER("Плеер", RESUME, TIMEOUT, QUALITY),
+    PLAYER("Плеер", RESUME, TIMEOUT, QUALITY, DIRECT),
     READING("Чтение", READ_SIZE, READ_AVATARS, RANK),
     LIVE("Трансляции", CHAT, CHAT_SIZE, CHAT_ICONS),
     SHORTS("Shorts", REPEAT, AHEAD),
@@ -61,6 +61,7 @@ internal fun Setting.value(library: Library): String {
         MOTION -> on(library.flag("motion"))
         RESUME -> on(library.resume)
         TIMEOUT -> timeLabel(library.timeout)
+        DIRECT -> on(library.flag("directVideo",false))
         QUALITY -> qualityName(library.qualityCap)
         HIDDEN -> (library.list("hidden").size + library.list("excluded").size).toString()
         LARGE -> if(library.flag("bigText",false)) "115%" else "100%"
@@ -198,6 +199,7 @@ fun Settings(library: Library, find: () -> Unit, change: (Int) -> Unit, back: ()
             AHEAD -> save("shortAhead", !library.flag("shortAhead"))
             READ_AVATARS -> save("discussionAvatars", !library.flag("discussionAvatars"))
             HIDDEN, UPDATE -> detail = item
+            DIRECT -> save("directVideo", !library.flag("directVideo",false))
             RESUME -> save("resume", !library.resume)
             MARKS -> save("marks", !library.marks)
             RECORD -> save("record", !library.flag("record"))
@@ -289,7 +291,7 @@ private fun SettingsRow(title: String, item: Setting, active: Boolean, value: St
         HIDDEN -> Icons.Default.Lock
         CHAT, CHAT_SIZE, CHAT_ICONS, READ_SIZE, READ_AVATARS, RANK -> Icons.AutoMirrored.Filled.List
         REPEAT, AHEAD -> Icons.Default.PlayArrow
-        UPDATE, QUALITY, LARGE, TIMEOUT -> Icons.Default.Settings
+        UPDATE, QUALITY, DIRECT, LARGE, TIMEOUT -> Icons.Default.Settings
     }
     val tint = if (active) Base else White
     Row(Modifier.fillMaxWidth().height(46.dp).highlight(active)

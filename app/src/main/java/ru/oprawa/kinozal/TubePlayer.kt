@@ -10,22 +10,26 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-import org.schabi.newpipe.extractor.exceptions.*
+import android.os.Build
 
 @Composable
 internal fun TubePlayer(
     film: Film, library: Library, close: () -> Unit, guide: () -> Unit,
     switchShort: (Int) -> Boolean
 ) = key(film.key) {
+    val preferred = if (library.flag("directVideo",false)) TubeRoute.PREFER_DIRECT else TubeRoute.AUTO
+    var route by remember { mutableStateOf(preferred) }
     var resolved by remember { mutableStateOf<TubePlayback?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var visible by remember { mutableStateOf(true) }
     val host = LocalActivity.current as MainActivity
-    fun reload() { resolved = null; failure = null; retry++ }
+    fun load(target: TubeRoute) { route = target; resolved = null; failure = null; retry++ }
     val source = resolved
     if (source != null) {
-        NativePlayer(source.film, library, close, source, ::reload, switchShort, guide)
+        val alternate = source.transport.recovery
+        NativePlayer(source.film, library, close, source, { load(preferred) }, switchShort,
+            recover = alternate?.let { { load(it) } }, guide = guide)
     } else {
         DisposableEffect(host) {
             host.onForeground = { visible = true }
@@ -35,28 +39,25 @@ internal fun TubePlayer(
             if (!visible || failure != null) return@LaunchedEffect
             val start = clockMs()
             try {
-                val result = withTimeoutOrNull(25000) { resolveTube(film) }
+                val result = withTimeoutOrNull(25000) { resolveTube(film,route,library.qualityCap) }
                 ensureActive()
                 if (result != null) {
-                    report("Tube ready id=${film.id} ms=${clockMs()-start} live=${result.film.live} chapters=${result.chapters.size}")
+                    report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
                     resolved = result
                 } else failure = "YouTube не ответил вовремя"
             } catch (e: CancellationException) { throw e }
             catch (e: Throwable) {
                 if (e is VirtualMachineError || e is ThreadDeath) throw e
-                report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName}")
-                failure = when(e) {
-                    is ContentNotAvailableException -> "Это видео сейчас недоступно"
-                    is ReCaptchaException -> "YouTube запросил подтверждение доступа"
-                    is java.net.UnknownHostException -> "Нет соединения с YouTube"
-                    else -> "Не удалось открыть поток YouTube"
-                }
+                ensureActive()
+                val reason = tubeFailure(e,Build.VERSION.SDK_INT)
+                report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
+                failure = reason
             }
         }
         RemoteHandler(pause = { visible = false }) { key ->
             when(key) {
                 Remote.BACK -> close()
-                Remote.OK -> if (failure != null) reload()
+                Remote.OK -> if (failure != null) load(preferred)
                 Remote.UP, Remote.DOWN -> if (film.short) switchShort(if (key == Remote.UP) -1 else 1)
                 else -> Unit
             }
@@ -72,7 +73,11 @@ internal fun TubePlayer(
                 if (failure != null) {
                     Label(failure.orEmpty(),18)
                     Chip("Повторить",true)
-                } else Label(if(film.live) "Открываем эфир…" else "Открываем видео…",16,Muted)
+                } else Label(when {
+                    route == TubeRoute.ONLY_DIRECT || route == TubeRoute.ONLY_HLS -> "Пробуем другой формат…"
+                    film.live -> "Открываем эфир…"
+                    else -> "Открываем видео…"
+                },16,Muted)
             }
         }
     }

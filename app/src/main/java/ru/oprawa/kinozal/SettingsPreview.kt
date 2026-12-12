@@ -36,7 +36,7 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
         SKIP, MARKS, REPEAT, AHEAD -> null
         RESUME, RECORD -> selected
         CHAT, CHAT_SIZE, CHAT_ICONS -> videos.firstOrNull { it.live }
-        TIMEOUT, QUALITY -> videos.firstOrNull { !it.live && !it.short }
+        TIMEOUT, QUALITY, DIRECT -> videos.firstOrNull { !it.live && !it.short }
         else -> videos.firstOrNull { it.channelId == channel && !it.short }
             ?: videos.firstOrNull { !it.short }
     }
@@ -139,6 +139,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
                     when (item) {
                         INDEX -> Label("Wikidata и Википедия", 23, bold = true)
                         LARGE -> { Label("Для вас", 23,bold=true); if (sample != null) Label(sample.title,16,bold=true,lines=2) }
+                        DIRECT -> Label(if (library.flag("directVideo",false)) "Сначала прямой поток" else "Автовыбор потока", 21,bold=true)
                         QUALITY -> Label("Качество  ·  $value", 22,bold=true)
                         HIDDEN -> {
                             Label("Скрыто видео  ·  " + library.list("hidden").size, 17)
@@ -178,6 +179,7 @@ internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?) {
             TIMEOUT -> "Через сколько секунд плеер скроет панель управления. На паузе панель остаётся."
             SKIP, MARKS -> "Для получения меток Кинозал отправляет на sponsor.ajay.app первые 4 знака хеша ID видео. " +
                 "Разметка сообщества по лицензии CC BY-NC-SA 4.0. В прямом эфире метки не загружаются."
+            DIRECT -> "Если ролики не запускаются, попробуйте сначала прямой поток. В нём качество выбирается при запуске, выбор звука и субтитров может быть недоступен. Эфиры продолжат работать через HLS."
             QUALITY -> "Ограничение разрешения при автоматическом выборе качества. Набор дорожек зависит от видео. Ручной выбор действует до закрытия ролика."
             HIDDEN -> "Верните скрытый ролик или канал в рекомендации. Подписки и библиотека не изменятся."
             LARGE -> "Размер текста в меню, каталоге и плеере. В подписках остаются две колонки."

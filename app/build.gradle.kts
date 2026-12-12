@@ -1,7 +1,46 @@
+import com.android.build.api.instrumentation.*
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
 plugins {
     alias(libs.plugins.android)
     alias(libs.plugins.kotlin)
     alias(libs.plugins.compose)
+}
+
+// NewPipeExtractor 0.27.1 calls java.net overloads introduced on Android 13.
+// Use the same charset's name, supported since API 1. Both invocation stacks
+// have identical depth. Only these two methods in this exact dependency class change.
+abstract class LegacyUrlCodec : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "org.schabi.newpipe.extractor.utils.Utils"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?,
+                                     exceptions: Array<out String>?): MethodVisitor {
+                val next = super.visitMethod(access, name, descriptor, signature, exceptions)
+                return object : MethodVisitor(Opcodes.ASM9, next) {
+                    override fun visitMethodInsn(opcode: Int, owner: String, name: String,
+                                                 descriptor: String, isInterface: Boolean) {
+                        if (opcode == Opcodes.INVOKESTATIC &&
+                            descriptor == "(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/lang/String;" &&
+                            ((owner == "java/net/URLDecoder" && name == "decode") ||
+                             (owner == "java/net/URLEncoder" && name == "encode"))) {
+                            super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/nio/charset/Charset",
+                                "name", "()Ljava/lang/String;", false)
+                            super.visitMethodInsn(opcode, owner, name,
+                                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false)
+                        } else super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                    }
+                }
+            }
+        }
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(LegacyUrlCodec::class.java, InstrumentationScope.ALL) {}
 }
 
 android {
@@ -12,9 +51,9 @@ android {
         applicationId = "ru.oprawa.kinozal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
+        versionCode = 9
         buildConfigField("boolean", "LOCAL_SAMPLES", "false")
-        versionName = "0.4.0-preview.1"
+        versionName = "0.4.0-preview.2"
     }
     val localKey = rootProject.file(".local/kinozal-debug.keystore")
     if (localKey.exists()) signingConfigs.getByName("debug") { storeFile = localKey }

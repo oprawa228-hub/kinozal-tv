@@ -47,7 +47,8 @@ private class TubeHttp : Downloader() {
                 c.outputStream.use { it.write(bytes) }
             }
             val status = c.responseCode
-            val stream = if (status >= 400) c.errorStream else c.inputStream
+            if (status >= 400) throw TubeHttpError(status)
+            val stream = c.inputStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use {
                 val buf = CharArray(8192)
                 val result = StringBuilder()
@@ -69,20 +70,31 @@ private val tubeReady by lazy { NewPipe.init(TubeHttp()) }
 internal fun ensureTube() { tubeReady }
 private val resolutions = Semaphore(2)
 
-// Keep expiring HLS links in the player only. Catalogue entries and history never contain them.
-internal class TubePlayback(val film: Film, val manifest: String, val chapters: List<NativeChapter>, val chatToken: String?,
+// Keep expiring playback links in the player only. Catalogue entries and history never contain them.
+internal class TubePlayback(val film: Film, val transport: TubeTransport, val chapters: List<NativeChapter>, val chatToken: String?,
     val frames: List<org.schabi.newpipe.extractor.stream.Frameset>)
 
-internal suspend fun resolveTube(item: Film): TubePlayback = resolutions.withPermit {
+internal suspend fun resolveTube(item: Film, route: TubeRoute, cap: Int): TubePlayback {
+    try {
+        return fetchTube(item,route,cap)
+    } catch (e: Exception) {
+        if (e is CancellationException || !temporaryTubeFailure(e)) throw e
+        currentCoroutineContext().ensureActive()
+        report("Tube temporary failure, retry once")
+        delay(400)
+        return fetchTube(item,route,cap)
+    }
+}
+
+private suspend fun fetchTube(item: Film, route: TubeRoute, cap: Int): TubePlayback = resolutions.withPermit {
     require(item.youtube && item.kind == Kind.VIDEO && item.id.matches(Regex("[a-zA-Z0-9_-]{11}")))
     runInterruptible(Dispatchers.IO) {
         ensureTube()
         val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=" + item.id)
         extractor.fetchPage()
         if (extractor.id != item.id) throw IOException("Different video")
-        val manifest = extractor.hlsUrl
-        if (manifest.isNullOrBlank() || !tubeAddress(manifest,true)) throw IOException("No playable HLS")
         val live = extractor.streamType == StreamType.LIVE_STREAM
+        val transport = selectTubeTransport(live, route, cap, { extractor.hlsUrl }, { tubeAlternatives(extractor) })
         val description = runCatching {
             val text = extractor.description.content().take(24000)
             Html.fromHtml(text, Html.FROM_HTML_MODE_COMPACT).toString().trim()
@@ -103,6 +115,6 @@ internal suspend fun resolveTube(item: Film): TubePlayback = resolutions.withPer
         }.getOrDefault(emptyList()).ifEmpty { parseChapters(description,model.length) }
         val chat = if (live) runCatching { extractor.liveChatContinuation }.getOrNull() else null
         val frames = if (live || model.short) emptyList() else runCatching { extractor.frames }.getOrNull().orEmpty()
-        TubePlayback(model,manifest,chapters,chat,frames)
+        TubePlayback(model,transport,chapters,chat,frames)
     }
 }
