@@ -23,12 +23,12 @@ import java.util.concurrent.atomic.AtomicInteger
 class VoiceInstrument : Instrumentation() {
     private var stage = "guest session"
     private var pauseMs = 0L
-    private var accountDemo = false
+    private var scenario: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         pauseMs = arguments?.getString("pauseMs")?.toLongOrNull()?.coerceIn(0, 5000) ?: 0L
-        accountDemo = arguments?.getString("screen") == "sync"
+        scenario = arguments?.getString("screen")
         start()
     }
 
@@ -37,6 +37,12 @@ class VoiceInstrument : Instrumentation() {
             val app = targetContext
             check(app.packageName == "ru.oprawa.kinozal")
             check(listOf("session.bin", "session.bin.bak").none { File(app.noBackupFilesDir, it).exists() })
+            if(scenario == "privacy") {
+                stage = "isolated guest storage"
+                checkPrivacy()
+                finish(Activity.RESULT_OK,output("PASS privacy with isolated test preferences"))
+                return
+            }
             stage = "launch"
             val automation = requireNotNull(uiAutomation)
             automation.serviceInfo = requireNotNull(automation.serviceInfo).apply {
@@ -47,7 +53,12 @@ class VoiceInstrument : Instrumentation() {
                 .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await("home") { node { it.text?.toString() in setOf("Главная", "Для вас") } != null }
-            if(accountDemo) {
+            if(scenario == "archive") {
+                archiveScreen(activity as MainActivity)
+                finish(Activity.RESULT_OK, output("PASS real recording from stale live card"))
+                return
+            }
+            if(scenario == "sync") {
                 accountScreen(activity as MainActivity)
                 finish(Activity.RESULT_OK, output("PASS account UI with simulated feed statuses"))
                 return
@@ -62,6 +73,15 @@ class VoiceInstrument : Instrumentation() {
             await("Cyrillic text") { phrase(spoken, false) != null }
             await("automatic search", 35000) {
                 node { it.text?.toString() in setOf("Каналы", "Видео", "Плейлисты") } != null
+            }
+            // Android can replace the host while the external recognizer owns focus.
+            // Keep the phrase and results in memory and do not send a second request.
+            if(scenario == "recreate") {
+                runOnMainSync { activity.recreate() }
+                await("previous activity destroyed") { activity.isDestroyed }
+                await("search restored on recreation") {
+                    phrase(spoken,false) != null && node { it.text?.toString() == "Видео" } != null
+                }
             }
             // Some searches have an extra row of result categories above the first card.
             val hasTabs = node { it.text?.toString() == "Каналы" || it.text?.toString() == "Плейлисты" } != null
@@ -98,7 +118,8 @@ class VoiceInstrument : Instrumentation() {
             finish(Activity.RESULT_OK, output("PASS voice UI with synthetic recognition results"))
         } catch (failure: Throwable) {
             val line = failure.stackTrace.firstOrNull { it.fileName == "VoiceInstrument.kt" }?.lineNumber
-            finish(Activity.RESULT_CANCELED, output("FAIL $stage (${failure.javaClass.simpleName}, line $line)"))
+            val where = failure.stackTrace.firstOrNull { it.fileName == "PrivacyChecks.kt" }?.lineNumber ?: line
+            finish(Activity.RESULT_CANCELED, output("FAIL $stage (${failure.javaClass.simpleName}, line $where)"))
         }
     }
 
@@ -151,6 +172,44 @@ class VoiceInstrument : Instrumentation() {
         await("cleared session without signing out") {
             !label("Очистить запросы сеанса") && label("Проверить синхронизацию") && label("Отключить YouTube")
         }
+    }
+
+    // The card is deliberately out of date. Resolving its ID and playing the archive
+    // use the ordinary YouTube and Media3 paths, with no supplied playback URL.
+    private fun archiveScreen(activity: MainActivity) {
+        val started = AtomicInteger()
+        val exited = AtomicInteger()
+        val card = nasa.copy(id = "sdqmf-ZuWJ4", title = "NASA", live = true, scheduledAt = 0, replay = false)
+        runOnMainSync {
+            activity.setContent {
+                val library = remember { Library(activity) }
+                val tv = remember { TvAccount(activity) }
+                DisposableEffect(tv) { onDispose { tv.close() } }
+                MaterialTheme {
+                    CompositionLocalProvider(LocalLibrary provides library,LocalTvAccount provides tv) {
+                        // This standalone scene replaces MainActivity's usual setContent.
+                        androidx.activity.compose.BackHandler {
+                            (activity.upperLayer ?: activity.inputs.lastOrNull()?.handle)?.invoke(Remote.BACK)
+                        }
+                        TubePlayer(card,library,close = { exited.incrementAndGet() },guide = {},
+                            recommendationsVisible = false,openChannel = {},onPlaying = { started.incrementAndGet() },
+                            switchShort = { false })
+                    }
+                }
+            }
+        }
+        await("archive offer",35_000) {
+            node { it.text?.toString() == "Смотреть запись" } != null
+        }
+        SystemClock.sleep(900)
+        check(started.get() == 0)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("recording playing",42_000) { started.get() == 1 }
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("recording controls") { node { it.text?.toString()?.contains("ЗАПИСЬ") == true } != null }
+        key(KeyEvent.KEYCODE_BACK)
+        if(exited.get() == 0) key(KeyEvent.KEYCODE_BACK)
+        await("closed recording") { exited.get() == 1 }
     }
 
     private fun speech(code: Int, phrase: String) {

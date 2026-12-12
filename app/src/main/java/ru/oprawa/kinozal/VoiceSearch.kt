@@ -155,7 +155,7 @@ internal fun rememberSearchHome(library: Library): HomeState {
         val old = keeper.previous
         keeper.previous = null
         HomeState(library).apply {
-            if (old != null && old.lib.profile == library.profile && old.connected == library.signedIn) {
+            if (old != null && library.canRestoreSearch(old.lib)) {
                 page = old.page
                 area = old.area
                 cursor = old.cursor

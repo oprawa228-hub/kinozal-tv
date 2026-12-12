@@ -12,6 +12,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlin.math.ceil
@@ -23,13 +25,15 @@ private fun Feeds(h: HomeState) {
         lib.list("history").mapNotNull { it.channel() }.take(2) + Catalog.channels)
         .distinctBy { it.id }.take(4)
     val access = lib.access
-    LaunchedEffect(h,h.retry,authors,access) {
+    val feedAttempt = h.retry
+    LaunchedEffect(h,feedAttempt,authors,access) {
         if(h.leavePlayerChannel != null) return@LaunchedEffect
         val t = clockMs()
         try {
             h.feedFailed = false
             val response = Catalog.home(authors, access)
             ensureActive()
+            if(h.retry != feedAttempt) return@LaunchedEffect
             if(response.isNotEmpty()) {
                 h.online = response
                 lib.replace("feed.v3", response.take(48).map { it.copy(info = it.info.take(260)) })
@@ -37,7 +41,13 @@ private fun Feeds(h: HomeState) {
             } else h.feedFailed = true
             report("catalog loaded count=${response.size} ms=${clockMs()-t}")
         } catch(e: CancellationException) { throw e }
-        catch(e: Exception) { h.feedFailed = true; report("catalog failed ${e.javaClass.simpleName}") }
+        catch(e: Exception) {
+            ensureActive()
+            if(h.retry == feedAttempt) {
+                h.feedFailed = true
+                report("catalog failed ${e.javaClass.simpleName}")
+            }
+        }
     }
     val current = h.group
     val move = h.shelfMove
@@ -115,6 +125,27 @@ private fun Feeds(h: HomeState) {
     }
 }
 
+// Both children read the same animated edge during measurement. Focus, feeds,
+// metadata and image requests do not need to recompose on every animation tick.
+private fun Modifier.catalogueSpace(edge: State<Dp>, rail: Boolean) = layout { measurable, limits ->
+    val start = edge.value.roundToPx().coerceIn(0, limits.maxWidth)
+    val width = if(rail) start else limits.maxWidth - start
+    val child = measurable.measure(limits.copy(minWidth = width,maxWidth = width))
+    layout(if(rail) width else limits.maxWidth, child.height) {
+        child.placeRelative(if(rail) 0 else start,0)
+    }
+}
+
+@Composable
+private fun PreloadWall(h: HomeState, ahead: Int) {
+    val items = h.picks()
+    val wall = h.area == Area.WALL
+    val first by remember(h,items,wall) {
+        derivedStateOf(structuralEqualityPolicy()) { if(wall) firstGridItem(h.index(items),3) else 0 }
+    }
+    PrefetchCards(h,items,first,if(wall) 6 else 3,ahead)
+}
+
 @Composable
 internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, play: (Film) -> Unit) {
     val host = checkNotNull(androidx.activity.compose.LocalActivity.current)
@@ -131,9 +162,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
     if(h.page == Page.HOME) {
         HomeDiscovery(h)
         if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null) {
-            val items = h.picks()
-            val wall = h.area == Area.WALL
-            PrefetchCards(h,items,if(wall) firstGridItem(h.index(items),3) else 0,if(wall) 6 else 3,lib.prefetchRows * 3)
+            PreloadWall(h,lib.prefetchRows * 3)
         }
     }
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
@@ -159,10 +188,10 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val expanded = h.area == Area.MENU
             val split = h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION)
             val wide = expanded || split
-            val width by animateDpAsState(if(wide) CatalogPaneWidth else CatalogRailWidth,
-                animationSpec=tween(if(lib.flag("motion")) 192 else 0),label="rail")
-            val inset = if(split) CatalogPaneWidth else width
-            Box(Modifier.fillMaxSize().padding(start=inset).then(if(split) Modifier.clipToBounds() else Modifier)) {
+            val target = if(wide) CatalogPaneWidth else CatalogRailWidth
+            val edge = if(split || !lib.flag("motion")) rememberUpdatedState(target)
+                else animateDpAsState(target, animationSpec=tween(192),label="rail")
+            Box(Modifier.fillMaxSize().catalogueSpace(edge,rail=false).clipToBounds()) {
                 when(h.page) {
                     Page.HOME -> if(h.area == Area.WALL || (expanded && h.origin==Area.WALL)) {
                         Grid(h,"Для вас",3)
@@ -177,7 +206,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                 }
             }
             if (h.inChannel) ChannelHeader(h, expanded)
-            Row(Modifier.width(inset).clipToBounds()) {
+            Row(Modifier.catalogueSpace(edge,rail=true).clipToBounds()) {
                 Box(Modifier.wrapContentWidth(Alignment.Start,unbounded=true)) {
                     Rail(h,expanded)
                 }
@@ -307,8 +336,10 @@ internal fun SplitVideoRows(
         Column(verticalArrangement=Arrangement.spacedBy(SplitRowGap.dp)) {
             repeat(2) { row ->
                 val start = first + row * 2
-                if(start < items.size) CardRow(h,items.subList(start,minOf(start+2,items.size)),2,
-                    if(focused) index-start else -1,split=size)
+                if(start < items.size) key(items[start].key) {
+                    CardRow(h,items.subList(start,minOf(start+2,items.size)),2,
+                        if(focused) index-start else -1,split=size)
+                }
             }
         }
     }
@@ -345,7 +376,9 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
         } else for(row in 0..1) {
             val at = first + row*columns
             if(at < items.size) {
-                CardRow(h,items.drop(at).take(columns),columns,if(active) index-at else -1)
+                key(items[at].key) {
+                    CardRow(h,items.subList(at,minOf(items.size,at+columns)),columns,if(active) index-at else -1)
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }

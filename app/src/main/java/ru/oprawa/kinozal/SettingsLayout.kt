@@ -151,9 +151,9 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Label("Что нового",25,bold=true)
             listOf(
+                "Preview 14" to "Переход от эфира к записи. Обновление после возврата из Android. Быстрее листать главную.",
                 "Preview 13" to "Голосовой поиск и правка фразы. Проверка синхронизации, оценки и «Смотреть позже».",
-                "Preview 12" to "Эфиры с перемоткой и возвратом к текущему моменту. Чат сбоку или поверх видео.",
-                "Preview 11" to "Shorts из бокового меню. Выбор звука, боковая панель и подготовка следующего ролика."
+                "Preview 12" to "Эфиры с перемоткой и возвратом к текущему моменту. Чат сбоку или поверх видео."
             ).forEach { (version,note) ->
                 Spacer(Modifier.height(4.dp))
                 Label(version,16,SettingsMint,true)

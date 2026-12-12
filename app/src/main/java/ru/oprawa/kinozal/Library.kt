@@ -2,6 +2,8 @@ package ru.oprawa.kinozal
 
 import android.content.Context
 import androidx.compose.runtime.*
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -113,6 +115,15 @@ internal class ChatPreferences(private val flag: (String, Boolean) -> Boolean) {
 
 class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = false) {
     internal val searchSession = SearchSession()
+    private val owner = SearchOwner(profile,signedIn,channelLifetime.current)
+    private val homes = java.util.WeakHashMap<HomeState,Unit>()
+    internal fun attach(home: HomeState) { homes[home] = Unit }
+    internal fun canRestoreSearch(previous: Library): Boolean =
+        owner == previous.owner && owner.channel == channelLifetime.current
+    internal fun clearedSearch() {
+        searchSession.clear()
+        homes.keys.toList().forEach { it.fields.clear() }
+    }
     internal val hasLegacyProfiles = !signedIn && (profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty())
     internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
     val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)
@@ -121,10 +132,17 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     fun refreshSettings() { revision++ }
     fun flag(key: String, default: Boolean = true): Boolean {
         if (signedIn && (key == "record" || key == SAVE_KEY)) return false
+        if ((key == "youtubeHistory" || key == "youtubeSearch") &&
+            (!signedIn || owner.channel != channelLifetime.current)) return false
         revision
         return prefs.getBoolean(key, default)
     }
-    fun set(key: String, value: Boolean) { prefs.edit().putBoolean(key,value).apply(); revision++ }
+    fun set(key: String, value: Boolean) {
+        fun write() { prefs.edit().putBoolean(key,value).apply(); revision++ }
+        if(key == "youtubeHistory" || key == "youtubeSearch") {
+            if(signedIn) channelLifetime.consent(owner.channel,::write)
+        } else write()
+    }
     fun set(key: String, value: Int) { prefs.edit().putInt(key,value).apply(); revision++ }
     val mode get() = SkipMode.entries.getOrNull(prefs.getInt("skip", SkipMode.OFF.ordinal)) ?: SkipMode.OFF
     val marks get() = flag("marks", false)
@@ -156,11 +174,12 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     val qualityCap get() = prefs.getInt("qualityCap",0).takeIf { it in qualityHeights } ?: 0
     val resume get() = flag("resume")
     private val cache = mutableStateMapOf<String,List<Film>>()
+    private var clearingViews = false
     // Apply the same media policy to every profile, without rewriting stored data on read.
     fun list(key: String): List<Film> = if (signedIn) emptyList() else cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
         .also { cache[key] = it }
     fun replace(key: String, films: List<Film>) {
-        if (signedIn) return
+        if (signedIn || clearingViews && (key == "history" || key == "feed.v3")) return
         val unique = (if (BuildConfig.DEBUG) films else films.filter { it.youtube }).distinctBy { it.key }
         prefs.edit().putString(key,encodeFilms(unique)).apply()
         cache[key] = unique
@@ -177,19 +196,27 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
         if (film.kind == Kind.CHANNEL && !isPinned(film.id)) replace("pins",list("pins") + film)
     }
     fun watched(film: Film) {
-        if (flag("record") && film.kind == Kind.VIDEO) {
+        if (!clearingViews && flag("record") && film.kind == Kind.VIDEO) {
             val previous = list("history").filterNot { it.key == film.key }
             previous.drop(149).forEach { restart(it) }
             replace("history", listOf(film) + previous.take(149))
         }
     }
     internal suspend fun clearGuestHistory(): Boolean {
-        if(signedIn) return false
-        val keys = prefs.all.keys.filter { it.startsWith("pos/") || it.startsWith("len/") || it == "history" }
-        if (!savePreferences(prefs, keys.associateWith { null })) return false
-        cache.remove("history")
-        revision++
-        return true
+        if(signedIn || clearingViews) return false
+        clearingViews = true
+        // A feed response or player callback can arrive while commit runs on IO.
+        // Complete the memory reset even if the settings panel was dismissed.
+        return try {
+            withContext(NonCancellable) {
+                if (!savePreferences(prefs, guestHistoryChanges(prefs.all.keys))) return@withContext false
+                cache.remove("history")
+                cache.remove("feed.v3")
+                homes.keys.toList().forEach { it.forgetGuestHistory() }
+                revision++
+                true
+            }
+        } finally { clearingViews = false }
     }
     internal suspend fun putPins(ordered: List<Film>): Boolean {
         if(signedIn) return false
@@ -212,7 +239,10 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     }
     fun duration(film: Film) = if(signedIn) film.length else prefs.getLong("len/" + film.key,film.length)
     fun save(film: Film, pos: Long, length: Long, ended: Boolean = false) {
-        if (film.live || length <= 0 || pos < 0 || !resume || !flag("record")) return
+        if (clearingViews || film.live || length <= 0 || pos < 0 || !resume || !flag("record")) return
+        // A paused player behind Settings may still issue a final save on Back.
+        // Do not recreate a removed position after the viewer cleared history.
+        if (!has("history",film)) return
         prefs.edit().putLong("pos/" + film.key,resumePoint(pos,length,ended))
             .putLong("len/" + film.key,length).apply()
     }

@@ -20,6 +20,21 @@ internal class UpdateRejected(message: String) : Exception(message)
 
 internal data class CheckedUpdate(val apk: File, val code: Long, val name: String, val size: Long, val digest: String)
 
+internal const val MAX_APK = 512L * 1024L * 1024L
+
+internal fun verifyUpdateSize(size: Long, free: Long) {
+    if (size > MAX_APK) throw UpdateRejected("APK больше 512 МБ")
+    verifySpace(size, free, 1)
+}
+
+internal fun updateStorageError(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(12).any { cause ->
+        val reason = cause.message.orEmpty()
+        reason.contains("ENOSPC", true) || reason.contains("EDQUOT", true) ||
+            reason.contains("No space left on device", true) ||
+            reason.contains("not enough free space", true)
+    }
+
 internal fun verifyIdentity(
     installed: String, candidate: String, current: Long, target: Long,
     trusted: Set<String>, signers: Set<String>, sdk: Int, minimum: Int
@@ -31,6 +46,7 @@ internal fun verifyIdentity(
 }
 
 internal fun verifySpace(bytes: Long, free: Long, copies: Int) {
+    require(copies > 0)
     if (bytes <= 0) throw UpdateRejected("Файл пуст")
     if (bytes > free / copies) throw UpdateRejected("Недостаточно места для обновления")
 }
@@ -40,18 +56,21 @@ private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 internal suspend fun copyUpdate(
     input: InputStream, output: OutputStream?, expected: Long, limit: Long, progress: (Long) -> Unit = {}
 ): Pair<Long, String> {
+    if (expected >= 0) verifyUpdateSize(expected, limit)
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(128 * 1024)
     var total = 0L
     while (true) {
         currentCoroutineContext().ensureActive()
         val count = input.read(buffer)
+        currentCoroutineContext().ensureActive()
         if (count < 0) break
         if (count == 0) throw UpdateRejected("Чтение APK прервано")
         total += count
         if (expected >= 0 && total > expected) throw UpdateRejected("Размер APK изменился")
-        verifySpace(total, limit, 1)
+        verifyUpdateSize(total, limit)
         output?.write(buffer, 0, count)
+        currentCoroutineContext().ensureActive()
         digest.update(buffer, 0, count)
         progress(total)
     }
@@ -125,7 +144,7 @@ internal suspend fun inspectUpdate(context: Context, file: File, size: Long, dig
 internal suspend fun readUpdate(context: Context, uri: Uri?, target: File, progress: (Long, Long) -> Unit): CheckedUpdate {
     val limit = context.cacheDir.usableSpace / 2
     suspend fun copy(input: InputStream, expected: Long): Pair<Long, String> {
-        if (expected >= 0) verifySpace(expected, limit, 1)
+        if (expected >= 0) verifyUpdateSize(expected, limit)
         return target.outputStream().use { output ->
             copyUpdate(input, output, expected, limit) { progress(it, expected) }.also { output.fd.sync() }
         }

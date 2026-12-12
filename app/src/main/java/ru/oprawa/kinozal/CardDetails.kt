@@ -58,7 +58,9 @@ internal suspend fun resolveCardDetails(h: HomeState, film: Film): Film {
     return cardLocks[lockId.hashCode() and 63].withLock {
         if(h.metadata[film.key] == null && h.detailed(film).needsDetails()) {
             try {
-                val fresh = portraits.withPermit { completeByline(film,publicVideoData(film.id,true)) }
+                val fresh = portraits.withPermit {
+                    withContext(Dispatchers.Default) { completeByline(film,publicVideoData(film.id,true)) }
+                }
                 currentCoroutineContext().ensureActive()
                 h.rememberDetails(fresh)
             } catch(e: CancellationException) { throw e }
@@ -76,5 +78,7 @@ internal fun CardDetails(h: HomeState, film: Film): Film {
         delay(380)
         resolveCardDetails(h,film)
     }
-    return h.detailed(film)
+    // Completion of a different card's request must not invalidate this whole row.
+    val enriched by remember(h,film) { derivedStateOf(structuralEqualityPolicy()) { h.detailed(film) } }
+    return enriched
 }

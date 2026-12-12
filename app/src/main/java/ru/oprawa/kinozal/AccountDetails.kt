@@ -304,13 +304,26 @@ internal suspend fun loadAccountSearches(tv: DetailsRequest, web: DetailsRequest
     return emptyList()
 }
 
-internal suspend fun TvAccount.identity(): AccountIdentity? = withContext(Dispatchers.Default) {
-    loadAccountIdentity(this@identity::readAccount, this@identity::readWebAccount)
+internal suspend fun <T> readChannelDetails(generation: () -> Long, tv: DetailsRequest, web: DetailsRequest,
+                                         read: suspend (DetailsRequest, DetailsRequest) -> T): T {
+    val revision = generation()
+    fun checkChannel() {
+        if (revision != generation()) throw CancellationException()
+    }
+    fun scope(request: DetailsRequest): DetailsRequest = { path, body ->
+        checkChannel()
+        request(path, body).also { checkChannel() }
+    }
+    return withContext(Dispatchers.Default) {
+        read(scope(tv), scope(web)).also { checkChannel() }
+    }
 }
 
-internal suspend fun TvAccount.profiles(): List<AccountProfile> = withContext(Dispatchers.Default) {
-    loadAccountProfiles(this@profiles::readAccount, this@profiles::readWebAccount)
-}
+internal suspend fun TvAccount.identity(): AccountIdentity? =
+    readChannelDetails({ version.value },::readAccount,::readWebAccount,::loadAccountIdentity)
+
+internal suspend fun TvAccount.profiles(): List<AccountProfile> =
+    readChannelDetails({ version.value },::readAccount,::readWebAccount,::loadAccountProfiles)
 
 internal suspend fun channelSearches(
     generation: () -> Long, tv: DetailsRequest, web: DetailsRequest, sameChannel: suspend () -> Boolean

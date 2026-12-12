@@ -31,7 +31,7 @@ import ru.oprawa.kinozal.NativeAction.*
 internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         tube: TubePlayback? = null, reload: ((Long?) -> Unit)? = null,
         switchShort: (Int) -> Boolean = { false }, recover: ((Long?) -> Unit)? = null,
-        recoveryPosition: Long? = null,
+        recoveryPosition: Long? = null, onArchive: (() -> Unit)? = null,
         refreshLive: (suspend () -> LiveSource)? = null, recommendationsVisible: Boolean = false,
         openChannel: ((Film) -> Unit)? = null, onPlaying: () -> Unit = {},
         preview: Boolean = false, shortHome: HomeState? = null, warm: ShortWarmup? = null,
@@ -193,6 +193,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
     if(!preview) PlayerRemoteHandler(if (hasChat && chat.focused) null else session, pause = { session.suspendPlayback() }) { key ->
         when {
             session.settingsOpen -> Unit
+            session.live && session.ended && key == Remote.OK && onArchive != null -> onArchive()
+            session.live && session.error != null && key == Remote.OK && reload != null -> reload(null)
             session.live && session.ended && key == Remote.OK && reload != null -> reload(session.restartPosition() ?: recoveryPosition)
             session.live && (session.error != null || session.ended) -> session.handle(key,::leavePlayer,guide)
             session.error != null && key == Remote.OK && reload != null -> reload(session.restartPosition() ?: recoveryPosition)

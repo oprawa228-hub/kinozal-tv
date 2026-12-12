@@ -2,6 +2,7 @@ package ru.oprawa.kinozal
 
 import org.json.JSONException
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.time.OffsetDateTime
@@ -45,10 +46,13 @@ private fun JSONObject?.timestamp(key: String): Long {
 internal class TubeBroadcast(private val id: String) {
     var replay = false
         private set
+    internal var endedOffline = false
+        private set
+    private var onAir = false
 
     fun inspect(body: String, request: ByteArray?) {
         if ("\"LIVE_STREAM_OFFLINE\"" !in body && "\"liveBroadcastDetails\"" !in body &&
-            "\"isPostLiveDvr\"" !in body) return
+            "\"isPostLiveDvr\"" !in body && "\"isLive\"" !in body) return
         val response = try { JSONObject(body) } catch (_: JSONException) { return }
         val details = response.optJSONObject("videoDetails")
         val responseId = details?.opt("videoId")
@@ -61,9 +65,18 @@ internal class TubeBroadcast(private val id: String) {
         val status = response.optJSONObject("playabilityStatus")
         val broadcast = response.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
             ?.optJSONObject("liveBroadcastDetails")
-        if (details?.opt("isLive") == true || broadcast?.opt("isLiveNow") == true) return
-        if (details?.opt("isPostLiveDvr") == true || broadcast.timestamp("endTimestamp") > 0) {
+        if (details?.opt("isLive") == true || broadcast?.opt("isLiveNow") == true) {
+            onAir = true
+            replay = false
+            endedOffline = false
+            return
+        }
+        if (onAir) return
+        val end = broadcast.timestamp("endTimestamp")
+        val ended = end in 1..System.currentTimeMillis() && end >= broadcast.timestamp("startTimestamp")
+        if (details?.opt("isPostLiveDvr") == true || ended) {
             replay = true
+            endedOffline = status?.opt("status") == "LIVE_STREAM_OFFLINE"
             return
         }
         if (status?.opt("status") != "LIVE_STREAM_OFFLINE" || replay) return
@@ -85,7 +98,7 @@ internal class TubeBroadcast(private val id: String) {
 
     fun isRecording(item: Film, type: StreamType) =
         type != StreamType.LIVE_STREAM && type != StreamType.AUDIO_LIVE_STREAM &&
-            (replay || type.isReplay() || item.replay || item.live)
+            (replay || type.isReplay() || item.replay || item.live || item.scheduledAt > 0)
 }
 
 private val fetchingBroadcast = ThreadLocal<TubeBroadcast>()
@@ -100,6 +113,11 @@ internal fun fetchBroadcast(id: String, fetchPage: () -> Unit): TubeBroadcast {
     try {
         fetchPage()
         return info
+    } catch (e: ContentNotAvailableException) {
+        // A 404, a disconnected live stream or an access restriction is not an end signal.
+        if (info.endedOffline && e.isGenericUnavailable())
+            throw BroadcastEnded(id)
+        throw e
     } finally {
         fetchingBroadcast.remove()
     }

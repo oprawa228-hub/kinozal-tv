@@ -84,7 +84,10 @@ class HomeState(val lib: Library) {
     var collection by mutableStateOf<Film?>(null)
     // Only installed on the channel opened over a paused player.
     var leavePlayerChannel: (() -> Unit)? = null
-    var within by mutableStateOf(SearchState())
+    internal val fields = SearchFields()
+    var within: SearchState
+        get() = fields.within
+        set(value) { fields.within = value }
     var collectionAction by mutableIntStateOf(0)
     internal var channelScreen by mutableStateOf(ChannelScreen())
     internal val channelActions get() = channelActions(connected,channelScreen.section,grid().isNotEmpty(),channelScreen.membership)
@@ -93,8 +96,12 @@ class HomeState(val lib: Library) {
     var oldest by mutableStateOf(false)
     val inChannel get() = page == Page.COLLECTION && collection?.kind == Kind.CHANNEL
     var previous by mutableStateOf<Location?>(null)
-    var search by mutableStateOf(SearchState())
-    var find by mutableStateOf(SearchState())
+    var search: SearchState
+        get() = fields.general
+        set(value) { fields.general = value }
+    var find: SearchState
+        get() = fields.pins
+        set(value) { fields.pins = value }
     var fromSettings by mutableStateOf(false)
     var pinIndex by mutableIntStateOf(0)
     var popup by mutableStateOf<Popup?>(null)
@@ -155,7 +162,7 @@ class HomeState(val lib: Library) {
     val partialChannels get() = connected && fetched["channels"].isNullOrEmpty() && authors.isNotEmpty()
     val subscriptions get() = if(connected) fetched["channels"].orEmpty().ifEmpty { authors } else lib.list("subscriptions")
     val pins get() = lib.list("pins")
-    val menu get() = lib.sections()
+    val menu by derivedStateOf { lib.sections() }
     val selectedChannel get() = subscriptions.find { it.id == channel }
     val listIndex get() = if(page == Page.LIBRARY) shelf else subscriptions.indexOfFirst { it.id == channel }+1
     val group: String get() = when(page) {
@@ -165,10 +172,36 @@ class HomeState(val lib: Library) {
         else -> page.name
     }
     fun muted(f: Film) = lib.has("hidden",f) || lib.list("excluded").any { it.id == f.channelId }
-    init { rank() }
+    init { lib.attach(this); rank() }
+
+    internal fun forgetGuestHistory() {
+        if(connected) return
+        selections.remove("history")
+        selections.remove("HOME")
+        // The guest home feed and its reasons depend on recently watched authors.
+        online = emptyList()
+        slate = emptyList()
+        rank(resetHero = true)
+        retry++
+    }
     var discovery by mutableStateOf(emptyList<Film>())
-    fun picks(): List<Film> = withDiscovery(homeRows(),discovery)
-    fun homeRows(): List<Film> = if(connected) online.filter { !it.short && it.key != featuredFilm.key } else slate.map { it.video }.filterNot { muted(it) || it.key == featuredFilm.key }
+    // D-pad focus does not change the feed. Keep the same rows while the catalogue,
+    // featured item and user's visibility preferences stay the same.
+    private val baseRows by derivedStateOf {
+        val heroKey = featuredFilm.key
+        if(connected) online.filter { !it.short && it.key != heroKey }
+        else {
+            lib.revision
+            val hidden = lib.list("hidden").mapTo(hashSetOf()) { it.key }
+            val excluded = lib.list("excluded").mapTo(hashSetOf()) { it.id }
+            slate.mapNotNull { item ->
+                item.video.takeUnless { it.key == heroKey || it.key in hidden || it.channelId in excluded }
+            }
+        }
+    }
+    private val discoveredRows by derivedStateOf { withDiscovery(baseRows,discovery) }
+    fun picks(): List<Film> = discoveredRows
+    fun homeRows(): List<Film> = baseRows
     fun grid(): List<Film> = when(page) {
         Page.LIBRARY -> if(connected) fetched[group].orEmpty() else lib.list(group)
         Page.SUBS, Page.COLLECTION -> if(inChannel) channelScreen.active?.items.orEmpty().let {

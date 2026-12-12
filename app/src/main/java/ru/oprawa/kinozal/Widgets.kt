@@ -122,7 +122,7 @@ fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, ba
         val content = image
         if (content != null) {
             val scale = if (film.short && content.width < content.height) ContentScale.Fit else ContentScale.Crop
-            Image(content.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale,
+            Image(remember(content) { content.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = scale,
                 filterQuality = FilterQuality.High)
         } else if (film.kind == Kind.CHANNEL) Label(film.title.take(1).uppercase(),14,bold=true)
         else if (!film.youtube && !local && request == null) Label("HLS",26,Muted,true)
@@ -135,6 +135,8 @@ fun Meter(amount: Float, modifier: Modifier) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(amount.coerceIn(0f,1f)).background(Red,CircleShape))
     }
 }
+private val uploadDateFormat = DateTimeFormatter.ofPattern("d MMM yyyy",Locale.forLanguageTag("ru"))
+
 fun ageOf(film: Film): String {
     if(film.published<=0) return ""
     val minutes = (System.currentTimeMillis()-film.published)/60000
@@ -143,8 +145,7 @@ fun ageOf(film: Film): String {
         minutes<60 -> "$minutes мин назад"
         minutes<1440 -> "${minutes/60} ч назад"
         minutes<10080 -> "${minutes/1440} дн. назад"
-        else -> Instant.ofEpochMilli(film.published).atZone(ZoneId.systemDefault()).format(
-            DateTimeFormatter.ofPattern("d MMM yyyy",Locale.forLanguageTag("ru")))
+        else -> Instant.ofEpochMilli(film.published).atZone(ZoneId.systemDefault()).format(uploadDateFormat)
     }
 }
 

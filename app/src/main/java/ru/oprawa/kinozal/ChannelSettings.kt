@@ -98,8 +98,7 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                 option == AccountOption.SEARCH -> h.lib.set("youtubeSearch",!search)
                 option == AccountOption.CHECK -> mode = 3
                 option == AccountOption.CLEAR -> {
-                    h.lib.searchSession.clear()
-                    h.search = SearchState()
+                    h.lib.clearedSearch()
                     selected = AccountRow(AccountOption.CHECK)
                 }
                 target != null -> {

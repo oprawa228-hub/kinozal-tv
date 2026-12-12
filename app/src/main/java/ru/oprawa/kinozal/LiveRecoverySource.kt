@@ -52,6 +52,9 @@ internal suspend fun renewLive(id: String, resolve: suspend () -> TubePlayback):
         liveSource(id,result.film.id,result.film.live,result.transport.hls)
     } catch (e: CancellationException) {
         throw e
+    } catch (e: BroadcastEnded) {
+        currentCoroutineContext().ensureActive()
+        if (e.id == id) LiveSource.Finished else LiveSource.Unavailable
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()
         if (temporaryTubeFailure(e) || generateSequence<Throwable>(e) { it.cause }.take(8).any { it is UnknownHostException })

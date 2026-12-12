@@ -48,7 +48,8 @@ internal class SettingsPlace(player: Boolean) {
 private fun Setting.visibleIn(library: Library): Boolean = when(this) {
     PROFILE -> !library.signedIn && library.hasLegacyProfiles
     PINS, HIDDEN, RECORD, SAVE_SEARCH -> !library.signedIn
-    CLEAR_VIEWS -> !library.signedIn && library.list("history").isNotEmpty()
+    CLEAR_VIEWS -> !library.signedIn && (library.list("history").isNotEmpty() ||
+        library.prefs.all.keys.any { it.startsWith("pos/") || it.startsWith("len/") })
     CLEAR_SEARCH -> !library.signedIn && readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").isNotEmpty()
     else -> true
 }
@@ -223,6 +224,7 @@ internal fun Settings(library: Library, place: SettingsPlace, find: () -> Unit, 
         scope.launch {
             if(savePreferences(library.prefs,changes)) {
                 if(HISTORY_KEY in changes) {
+                    library.clearedSearch()
                     place.cursors[group] = SAVE_SEARCH
                     message = "История поиска очищена"
                 }

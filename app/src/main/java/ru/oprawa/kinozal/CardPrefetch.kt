@@ -43,7 +43,8 @@ private suspend fun prepareImage(film: Film) {
 
 @Composable
 internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible: Int, ahead: Int) {
-    for(slot in previewSlots(items,first,visible,ahead)) key(h,slot.film.key) {
+    val slots = remember(items,first,visible,ahead) { previewSlots(items,first,visible,ahead) }
+    for(slot in slots) key(h,slot.film.key) {
         val film = slot.film
         val queued = remember { slot.ahead }
         if(queued) LaunchedEffect(film) {

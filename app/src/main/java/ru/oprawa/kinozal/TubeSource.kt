@@ -148,7 +148,12 @@ private suspend fun fetchTube(item: Film, route: TubeRoute, cap: Int, preferredA
         if (extractor.id != item.id) throw IOException("Different video")
         val live = extractor.streamType == StreamType.LIVE_STREAM || extractor.streamType == StreamType.AUDIO_LIVE_STREAM
         val replay = broadcast.isRecording(item, extractor.streamType)
-        val transport = selectTubeTransport(live, route, cap, { extractor.hlsUrl }, { tubeAlternatives(extractor,preferredAudio) })
+        val transport = try {
+            selectTubeTransport(live, route, cap, { extractor.hlsUrl }, { tubeAlternatives(extractor,preferredAudio) })
+        } catch (e: NoTubeStream) {
+            if (broadcast.endedOffline) throw BroadcastEnded(item.id)
+            throw e
+        }
         val description = runCatching {
             val text = extractor.description.content().take(24000)
             Html.fromHtml(text, Html.FROM_HTML_MODE_COMPACT).toString().trim()

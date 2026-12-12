@@ -165,6 +165,8 @@ internal object PosterStore {
             options.inJustDecodeBounds = false
             options.inPreferredConfig = Bitmap.Config.ARGB_8888
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runInterruptible null
+            // Schedule texture preparation before a prefetched card enters the viewport.
+            bitmap.prepareToDraw()
             Entry(bitmap, bytes.takeIf { sample > 1 && !large })
         }
     }

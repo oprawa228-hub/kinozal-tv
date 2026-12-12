@@ -210,7 +210,7 @@ private suspend fun <T> storage(block: () -> T): T = withContext(Dispatchers.IO)
 internal class TvAccount(context: Context) {
     private val app = context.applicationContext
     private val vault = SessionVault(app)
-    private val lock = Mutex()
+    private val lock = channelLifetime.lock
     private var access: SessionAccess? = null
     private val tabs = SubscriptionTabs()
     private val webCheck = Mutex()
@@ -218,9 +218,9 @@ internal class TvAccount(context: Context) {
     private var matchedAt = 0L
     // Publish the commit even when the initiating QR screen was dismissed during the
     // atomic file write. A prior home, consent or queue must never outlive a session.
-    private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
-    val version: kotlinx.coroutines.flow.StateFlow<Long> get() = changes
-    @Volatile private var generation = 0L
+    val version: kotlinx.coroutines.flow.StateFlow<Long> get() = channelLifetime.version
+    private val generation get() = channelLifetime.current
+    private var accessRevision = generation
     @Volatile var watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private set
     private val status = kotlinx.coroutines.flow.MutableStateFlow(HistoryState.READY)
@@ -261,15 +261,29 @@ internal class TvAccount(context: Context) {
         watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         status.value = HistoryState.READY
     }
-    @Synchronized private fun changeSession(active: SessionAccess?) {
-        generation++
+    @Synchronized private fun invalidateSession(revision: Long, active: SessionAccess?) {
         viewer = null
         tabs.clear()
         resetHistory()
         access = active
-        val slot = app.getSharedPreferences("selected",Context.MODE_PRIVATE).getInt("profile",0)
-        app.getSharedPreferences("profile-$slot",Context.MODE_PRIVATE).edit().remove("youtubeHistory").remove("youtubeSearch").apply()
-        changes.value = generation
+        accessRevision = revision
+    }
+
+    private suspend fun changeSession(revision: Long, active: SessionAccess?, write: () -> Unit) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            channelLifetime.replace(revision, forget = {
+                // Old releases had two guest slots. Neither may supply consent
+                // for a newly selected YouTube identity.
+                val changes = mapOf("youtubeHistory" to null, "youtubeSearch" to null)
+                profiles.indices.all { slot ->
+                    val prefs = app.getSharedPreferences("profile-$slot", Context.MODE_PRIVATE)
+                    changes.keys.none { prefs.contains(it) } || savePreferences(prefs,changes)
+                }
+            }, store = { storage(write) }, invalidate = {
+                invalidateSession(revision+1,active)
+            })
+        }
     }
     fun close() {
         watchScope.cancel()
@@ -333,22 +347,17 @@ internal class TvAccount(context: Context) {
         lock.withLock {
             currentCoroutineContext().ensureActive()
             if(generation != session) throw CancellationException()
-            withContext(NonCancellable) {
-                storage { vault.store(token) }
-                changeSession(active)
-            }
+            changeSession(session,active) { vault.store(token) }
         }
     }
 
-    suspend fun logout() = lock.withLock {
-        withContext(NonCancellable) {
-            resetHistory()
-            storage { vault.clear() }
-            changeSession(null)
-        }
+    suspend fun logout() {
+        val session = generation
+        lock.withLock { changeSession(session,null) { vault.clear() } }
     }
 
     private suspend fun activeToken(rejected: SessionAccess? = null): SessionAccess = lock.withLock {
+        if(accessRevision != generation) invalidateSession(generation,null)
         val current = access
         if(current != null && current !== rejected && current.until > System.currentTimeMillis()+60000) return current
         val saved = storage { vault.read()?.let(SavedSession::decode) } ?: throw LoginFailure(LoginIssue.REVOKED)
@@ -516,12 +525,9 @@ internal class TvAccount(context: Context) {
         lock.withLock {
             if(session != generation || access !== current) return@withLock false
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) {
-                storage {
-                    val previous = SavedSession.decode(checkNotNull(vault.read()))
-                    vault.store(SavedSession(previous.refresh,target.pageId).encode())
-                }
-                changeSession(SessionAccess(current.token,current.until,target.pageId))
+            changeSession(session,SessionAccess(current.token,current.until,target.pageId)) {
+                val previous = SavedSession.decode(checkNotNull(vault.read()))
+                vault.store(SavedSession(previous.refresh,target.pageId).encode())
             }
             true
         }

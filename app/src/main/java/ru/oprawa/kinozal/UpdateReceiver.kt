@@ -38,19 +38,37 @@ internal fun permissionScreen(context: Context) = systemScreen(context,
 private fun confirmation(context: Context, result: Intent, id: Int): Intent? {
     val inner = if (Build.VERSION.SDK_INT >= 33) result.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
         else result.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-    val action = inner?.action ?: return null
-    if (action !in setOf("android.content.pm.action.CONFIRM_INSTALL", "android.content.pm.action.CONFIRM_PERMISSIONS"))
-        return null
+    if (inner == null) return null
     if (inner.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != id) return null
-    val owner = context.packageManager.packageInstaller.getSessionInfo(id) ?: return null
-    if (owner.installerPackageName != context.packageName || owner.appPackageName != context.packageName) return null
-    val pkg = inner.component?.packageName ?: inner.`package` ?: return null
+    return confirmation(context, inner.action, inner.component?.packageName ?: inner.`package`, id)
+}
+
+private fun owns(context: Context, id: Int): Boolean {
+    val info = context.packageManager.packageInstaller.getSessionInfo(id) ?: return false
+    return ownsInstallSession(context.packageName, info.installerPackageName, info.appPackageName)
+}
+
+internal fun confirmation(context: Context, action: String?, pkg: String?, id: Int): Intent? {
+    if (pkg.isNullOrBlank() || action !in setOf("android.content.pm.action.CONFIRM_INSTALL",
+            "android.content.pm.action.CONFIRM_PERMISSIONS") || !owns(context, id)) return null
     return systemScreen(context, Intent(action).setPackage(pkg).putExtra(PackageInstaller.EXTRA_SESSION_ID, id))
+}
+
+internal fun cancelInstallSession(context: Context, id: Int): Boolean {
+    val prefs = context.updatePrefs()
+    if (id < 0 || prefs.getInt("session", -1) != id) return false
+    val ours = owns(context, id)
+    if (ours) context.packageManager.packageInstaller.abandonSession(id)
+    if (prefs.getInt("session", -1) == id) {
+        prefs.edit().clear().apply()
+        if (updateEvent.value?.session == id) updateEvent.value = null
+    }
+    return ours
 }
 
 internal fun updateResult(status: Int) = when (status) {
     PackageInstaller.STATUS_PENDING_USER_ACTION -> "Android запрашивает подтверждение"
-    PackageInstaller.STATUS_SUCCESS -> "Android завершил установку. Версия сверяется после перезапуска"
+    PackageInstaller.STATUS_SUCCESS -> "Android ответил. Сверим установленный APK после перезапуска"
     PackageInstaller.STATUS_FAILURE_ABORTED -> "Установка отменена"
     PackageInstaller.STATUS_FAILURE_BLOCKED -> "Android заблокировал установку"
     PackageInstaller.STATUS_FAILURE_CONFLICT -> "Конфликт пакета или подписи"
@@ -71,33 +89,54 @@ class UpdateReceiver : BroadcastReceiver() {
         val pending = status == PackageInstaller.STATUS_PENDING_USER_ACTION
         val prompt = if (pending) runCatching { confirmation(context, intent, id) }.getOrNull() else null
         val text = if (pending && prompt == null) {
-            runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+            runCatching { if (owns(context,id)) context.packageManager.packageInstaller.abandonSession(id) }
             "Не удалось проверить системное окно подтверждения"
         } else updateResult(status)
         report("Update session=$id status=$status confirmation=${prompt != null}")
         prefs.edit().putString("result", text).apply {
-            if (prompt == null) remove("session")
-            if (!pending && status != PackageInstaller.STATUS_SUCCESS) remove("target")
+            if (prompt == null) {
+                remove("session").remove("action").remove("package")
+                if (status != PackageInstaller.STATUS_SUCCESS) remove("target").remove("hash")
+            } else {
+                putString("action", prompt.action).putString("package", prompt.component?.packageName)
+            }
         }.apply()
         updateEvent.value = UpdateEvent(id, text, prompt)
     }
 }
 
-internal suspend fun lastUpdate(context: Context): String? {
+internal suspend fun lastUpdate(context: Context): UpdateEvent? {
     val prefs = context.updatePrefs()
-    val expected = prefs.getLong("target", -1L)
-    if (expected == BuildConfig.VERSION_CODE.toLong()) {
+    val snapshot = prefs.all
+    val id = snapshot["session"] as? Int ?: -1
+    val expected = snapshot["target"] as? Long ?: -1L
+    val current = BuildConfig.VERSION_CODE.toLong()
+    val message = snapshot["result"] as? String
+    if (expected == current) {
         val installed = File(context.applicationInfo.sourceDir)
         val hash = installed.inputStream().use { copyUpdate(it, null, installed.length(), installed.length()).second }
-        if (prefs.getString("hash", null) == hash) {
-            val text = "Установленная версия совпадает с проверенным APK"
-            prefs.edit().clear().putString("result", text).apply()
-            report("Update installed code=$expected sha256=$hash")
-            return text
-        }
-        return "Установленный APK отличается от выбранного"
+        val text = installedUpdateResult(expected, current, snapshot["hash"] as? String, hash)
+        // Consume this result once so it cannot reappear after an unrelated
+        // manual update. No earlier success string is evidence for a new build.
+        if (prefs.all == snapshot) prefs.edit().clear().apply()
+        return UpdateEvent(-1, text)
     }
-    return prefs.getString("result", null)
+    if (expected > current && id >= 0 && owns(context, id)) {
+        val action = snapshot["action"] as? String
+        val prompt = confirmation(context, action, snapshot["package"] as? String, id)
+        val text = if (action != null && prompt == null) "Окно Android недоступно. Отмените запрос и повторите"
+            else message ?: WAITING_INSTALL
+        return UpdateEvent(id, text, prompt)
+    }
+    if (expected > 0 || id >= 0) {
+        // A reboot or a cancelled system dialog can leave an orphaned request.
+        // Do not block a new check and never abandon an unfamiliar session.
+        if (prefs.all == snapshot) prefs.edit().remove("session").remove("action").remove("package")
+            .putString("result", UNKNOWN_INSTALL).apply()
+        return UpdateEvent(-1, UNKNOWN_INSTALL)
+    }
+    return message?.takeUnless { it == "Установленная версия совпадает с проверенным APK" }
+        ?.let { UpdateEvent(-1,it) }
 }
 
 internal suspend fun requestUpdate(context: Context, update: CheckedUpdate, progress: (Long) -> Unit): Int {
@@ -125,6 +164,7 @@ internal suspend fun requestUpdate(context: Context, update: CheckedUpdate, prog
                 if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
             val callback = PendingIntent.getBroadcast(context, sessionId,
                 Intent(context, UpdateReceiver::class.java).setAction(CALLBACK), flags)
+            currentCoroutineContext().ensureActive()
             val stored = context.updatePrefs().edit().clear().putInt("session", sessionId)
                 .putLong("target", update.code).putString("hash", update.digest)
                 .putString("result", "Запрос передан Android. Установка пока не подтверждена").commit()

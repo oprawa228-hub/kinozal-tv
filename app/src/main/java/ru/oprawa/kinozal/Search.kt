@@ -103,7 +103,9 @@ fun Search(
             var fallback: String? = null
             var personal = useAccount
             val matches = try {
-                if(channelPosts != null) filterChannelPosts(request.query, channelPosts)
+                if(channelPosts != null) withContext(Dispatchers.Default) {
+                    filterChannelPosts(request.query, channelPosts)
+                }
                 else withContext(Dispatchers.IO) {
                     suspend fun regular() = Catalog.search(request.query, pinMode, !request.delayed, access) { fallback = it }
                     if(useAccount) searchWithAccount(request.query, account::search, ::regular) {
@@ -155,7 +157,10 @@ fun Search(
             }
             CLEAR -> state.focus = CONFIRM
             CONFIRM -> {
-                store(emptyList())
+                if (prefs != null && !library.signedIn) {
+                    store(emptyList())
+                    library.clearedSearch()
+                }
                 state.focus = MICROPHONE
             }
             RETRY -> submit(state.text)

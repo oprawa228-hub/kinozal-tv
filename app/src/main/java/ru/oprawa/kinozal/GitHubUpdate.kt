@@ -16,7 +16,6 @@ import java.util.concurrent.TimeUnit
 private const val INDEX = "https://raw.githubusercontent.com/oprawa228-hub/kinozal-tv/main/update.json"
 private const val RELEASES = "https://github.com/oprawa228-hub/kinozal-tv/releases/download"
 private const val MAX_INDEX = 16 * 1024
-private const val MAX_APK = 512L * 1024L * 1024L
 private val previewName = Regex("""[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-preview\.[1-9][0-9]{0,8}""")
 private val sha256 = Regex("[0-9a-fA-F]{64}")
 
@@ -89,6 +88,7 @@ internal suspend fun <T> readGitHub(
             request.setRequestProperty("Cache-Control", "no-cache")
             request.setRequestProperty("User-Agent", "OprawaTube")
             val code = request.responseCode
+            currentCoroutineContext().ensureActive()
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val next = request.getHeaderField("Location").orEmpty()
                 if (release == null || hop == 3 || !validAssetRedirect(next))
@@ -104,7 +104,9 @@ internal suspend fun <T> readGitHub(
             if (release != null && length >= 0L && length != release.size)
                 throw UpdateRejected("Размер APK не совпадает с опубликованным")
             currentCoroutineContext().ensureActive()
-            return request.inputStream.use { read(it) }
+            val result = request.inputStream.use { read(it) }
+            currentCoroutineContext().ensureActive()
+            return result
         } finally {
             request.disconnect()
         }

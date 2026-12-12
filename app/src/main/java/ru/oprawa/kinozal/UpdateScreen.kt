@@ -11,16 +11,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.*
 import java.io.File
 import java.net.SocketTimeoutException
 import java.util.zip.ZipException
 
-private fun updateError(error: Exception, online: Boolean): String = when {
+internal fun updateError(error: Exception, online: Boolean): String = when {
     error is UpdateRejected -> error.message.orEmpty()
     error is SecurityException -> "Android отказал в доступе"
     error is ZipException -> "Повреждён архив APK"
-    error.message?.contains("ENOSPC") == true -> "Недостаточно места для обновления"
+    updateStorageError(error) -> "Недостаточно места для обновления"
     online && error is SocketTimeoutException -> "GitHub не ответил вовремя. Повторите позже"
     online -> "Не удалось получить обновление с GitHub. Проверьте соединение"
     else -> "Не удалось прочитать или подготовить APK"
@@ -28,7 +30,7 @@ private fun updateError(error: Exception, online: Boolean): String = when {
 
 @Composable
 fun UpdateScreen(back: () -> Unit) {
-    val host = checkNotNull(LocalActivity.current)
+    val host = LocalActivity.current as MainActivity
     val context = host.applicationContext
     val scope = rememberCoroutineScope()
     val openDocument = remember {
@@ -40,7 +42,8 @@ fun UpdateScreen(back: () -> Unit) {
     var cursor by remember { mutableIntStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf("") }
-    var percent by remember { mutableIntStateOf(-1) }
+    var progress by remember { mutableStateOf<MutableIntState?>(null) }
+    var submitting by remember { mutableStateOf(false) }
     var available by remember { mutableStateOf<GitHubUpdate?>(null) }
     var update by remember { mutableStateOf<CheckedUpdate?>(null) }
     var allowed by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
@@ -48,7 +51,11 @@ fun UpdateScreen(back: () -> Unit) {
     var prompt by remember { mutableStateOf<Intent?>(null) }
     val event by updateEvent.collectAsState()
     val temp = remember { mutableStateOf<File?>(null) }
+    var returning by remember { mutableStateOf(false) }
+    var resumed by remember { mutableStateOf(false) }
     fun discard() {
+        context.forgetStaged()
+        returning = false
         temp.value?.delete()
         temp.value = null
         available = null
@@ -56,10 +63,16 @@ fun UpdateScreen(back: () -> Unit) {
         prompt = null
         cursor = 0
     }
-    DisposableEffect(Unit) { onDispose { temp.value?.delete() } }
-    LaunchedEffect(Unit) {
-        val previous = withContext(Dispatchers.IO) { runCatching { lastUpdate(context) }.getOrNull() }
-        if (status.isEmpty() && previous != null) status = previous
+    DisposableEffect(host) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumed = true
+            if (event == Lifecycle.Event.ON_PAUSE) resumed = false
+        }
+        host.lifecycle.addObserver(observer)
+        onDispose {
+            host.lifecycle.removeObserver(observer)
+            if (!returning) temp.value?.delete()
+        }
     }
     LaunchedEffect(session, event) {
         val result = event
@@ -71,28 +84,82 @@ fun UpdateScreen(back: () -> Unit) {
         }
     }
 
-    fun start(online: Boolean = false, task: suspend () -> Unit) {
+    fun start(online: Boolean = false, install: Boolean = false,
+              task: suspend ((Long,Long) -> Unit) -> Unit) {
         if (job != null) return
         cursor = 0
-        percent = -1
+        submitting = install
+        // A cancelled socket read may return late. Its progress must never belong
+        // to the next download or become visible over a verification result.
+        val meter = mutableIntStateOf(-1)
+        progress = meter
         val work = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                task()
+                task { bytes, total ->
+                    meter.intValue = when {
+                        total == 0L -> -2
+                        total > 0L -> (bytes * 100 / total).toInt()
+                        else -> -1
+                    }
+                }
             } catch (e: CancellationException) {
-                status = if (context.updatePrefs().getInt("session", -1) >= 0)
-                    "Ожидается ответ Android" else "Действие отменено"
-                discard()
+                if (progress === meter && !returning) {
+                    session = context.updatePrefs().getInt("session", -1)
+                    status = if (session >= 0) WAITING_INSTALL else "Действие отменено"
+                    discard()
+                }
+                throw e
             } catch (e: Exception) {
+                if (progress !== meter) return@launch
                 status = updateError(e, online)
                 report("Update rejected ${e.javaClass.simpleName} $status")
                 discard()
             } finally {
-                job = null
-                percent = -1
+                if (progress === meter) {
+                    job = null
+                    progress = null
+                    submitting = false
+                }
             }
         }
         job = work
         work.start()
+    }
+
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        allowed = context.packageManager.canRequestPackageInstalls()
+        if (job != null || available != null) return@LaunchedEffect
+        val staged = context.stagedApk()
+        if (staged != null && session < 0) {
+            returning = false
+            update = null
+            status = "Повторно проверяем APK"
+            start { meter ->
+                val checked = withContext(Dispatchers.IO) {
+                    meter(0,0)
+                    context.recheckStaged(staged)
+                }
+                temp.value = checked.apk
+                context.forgetStaged()
+                update = checked
+                status = if (allowed) "Обновление проверено. Подтвердите установку"
+                    else "Установка приложений не разрешена"
+            }
+        } else if (update == null && (status.isEmpty() || session >= 0)) {
+            val saved = session
+            val oldEvent = updateEvent.value
+            val previous = try { withContext(Dispatchers.IO) { lastUpdate(context) } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { UpdateEvent(saved, UNKNOWN_INSTALL) }
+            if (previous != null && job == null && session == saved && oldEvent === updateEvent.value &&
+                available == null && update == null) {
+                session = previous.session
+                status = previous.text
+                prompt = previous.prompt
+                cursor = 0
+            }
+        }
     }
 
     fun checkOnline() {
@@ -108,18 +175,12 @@ fun UpdateScreen(back: () -> Unit) {
         discard()
         session = -1
         status = if (release == null) "Копируем APK" else "Скачиваем APK с GitHub"
-        start(online = release != null) {
+        start(online = release != null) { meter ->
             val file = File.createTempFile("kinozal-update-", ".apk", context.cacheDir)
             temp.value = file
             update = withContext(Dispatchers.IO) {
-                val progress: (Long, Long) -> Unit = { size, total ->
-                    if (total == 0L) {
-                        status = "Проверяем содержимое и подпись"
-                        percent = -1
-                    } else if (total > 0) percent = (size * 100 / total).toInt()
-                }
-                if (release == null) readUpdate(context, uri, file, progress)
-                else downloadGitHubUpdate(context, release, file, progress)
+                if (release == null) readUpdate(context, uri, file, meter)
+                else downloadGitHubUpdate(context, release, file, meter)
             }
             allowed = context.packageManager.canRequestPackageInstalls()
             status = if (allowed) "Обновление проверено" else "Для установки нужно разрешение Android"
@@ -137,9 +198,9 @@ fun UpdateScreen(back: () -> Unit) {
 
     fun submit(apk: CheckedUpdate) {
         status = "Передаём APK в Android"
-        start {
+        start(install = true) { meter ->
             val id = withContext(Dispatchers.IO) {
-                requestUpdate(context, apk) { percent = (it * 100 / apk.size).toInt() }
+                requestUpdate(context, apk) { meter(it, apk.size) }
             }
             discard()
             status = "Ожидаем ответ Android"
@@ -150,15 +211,23 @@ fun UpdateScreen(back: () -> Unit) {
     fun cancel() {
         if (job != null) {
             job?.cancel()
+            if (!submitting) {
+                progress = null
+                job = null
+                discard()
+                status = "Действие отменено"
+            } else status = "Проверяем состояние запроса"
             return
         }
         if (session >= 0) {
             val id = session
-            runCatching { context.packageManager.packageInstaller.abandonSession(id) }
-                .onSuccess {
-                    context.updatePrefs().edit().clear().apply()
-                    status = "Запрос на отмену передан Android"
-                }.onFailure { status = "Android не подтвердил отмену установки" }
+            runCatching { cancelInstallSession(context, id) }
+                .onSuccess { sent ->
+                    status = if (sent) "Запрос на отмену передан Android" else UNKNOWN_INSTALL
+                }.onFailure {
+                    status = "Android не подтвердил отмену установки"
+                    return
+                }
             session = -1
         } else status = if (available != null) "Загрузка отменена" else "Установка отменена"
         discard()
@@ -166,21 +235,38 @@ fun UpdateScreen(back: () -> Unit) {
     val actions = linkedMapOf<String, () -> Unit>()
     val release = available
     val checked = update
-    val confirmation = prompt
+    val pending = prompt
+    val permissionIntent = remember(checked, allowed) {
+        if (checked != null && !allowed) permissionScreen(context) else null
+    }
     when {
         job != null -> actions["Отменить"] = ::cancel
         session >= 0 -> {
-            if (confirmation != null) actions["Подтвердить в Android"] = {
-                host.startActivity(confirmation)
-                prompt = null
-                status = "Ожидаем результат установки"
+            if (pending != null) actions["Подтвердить в Android"] = {
+                val screen = confirmation(context, pending.action, pending.component?.packageName, session)
+                if (screen != null && context.updatePrefs().getInt("session",-1) == session) {
+                    host.startActivity(screen)
+                    prompt = null
+                    status = "Ожидаем результат установки"
+                } else status = "Системное окно недоступно"
             }
             actions["Отменить запрос"] = ::cancel
         }
         checked != null -> {
             if (allowed) actions["Установить обновление"] = { submit(checked) }
-            else permissionScreen(context)?.let { screen ->
-                actions["Разрешение Android"] = { permission.launch(screen) }
+            else permissionIntent?.let { screen ->
+                actions["Разрешение Android"] = {
+                    start(install = true) {
+                        withContext(Dispatchers.IO) { context.keepForPermission(checked) }
+                        returning = true
+                        try { permission.launch(screen) }
+                        catch (_: RuntimeException) {
+                            returning = false
+                            context.forgetStaged()
+                            status = "Системное окно недоступно"
+                        }
+                    }
+                }
             }
             actions["Отмена"] = ::cancel
         }
@@ -216,14 +302,16 @@ fun UpdateScreen(back: () -> Unit) {
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Label("OprawaTube  ·  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 18, bold = true)
-                if (status.isNotEmpty()) Label(status, 17, lines = 3)
+                val percent = progress?.intValue ?: -1
+                if (percent == -2) Label("Проверяем содержимое и подпись",17)
+                else if (status.isNotEmpty()) Label(status, 17, lines = 3)
                 if (percent >= 0) {
                     Meter(percent / 100f, Modifier.fillMaxWidth().height(4.dp))
                     Label("$percent %", 14)
                 }
                 if (checked != null) {
                     Label("Новая версия  ·  ${checked.name} (${checked.code})", 17, bold = true)
-                    Label(if (!allowed && permissionScreen(context) == null)
+                    Label(if (!allowed && permissionIntent == null)
                         "Разрешите установку для OprawaTube в системных настройках телевизора, затем повторите проверку."
                         else "Подпись совпадает с установленной версией. Установку нужно подтвердить в Android.",
                         15, Muted, lines = 3)
