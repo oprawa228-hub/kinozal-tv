@@ -160,7 +160,7 @@ object SponsorBlock {
         return try {
             request.connectTimeout = 4000
             request.readTimeout = 5000
-            request.setRequestProperty("User-Agent", "KinozalTV/0.2")
+            request.setRequestProperty("User-Agent", "OprawaTube/0.4")
             val status = request.responseCode
             status to if (status == 200) request.inputStream.bufferedReader().use { reader ->
                 val block = CharArray(8192)

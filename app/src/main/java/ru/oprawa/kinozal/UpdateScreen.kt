@@ -215,7 +215,7 @@ fun UpdateScreen(back: () -> Unit) {
                 actions.keys.forEachIndexed { index, label -> Option(label, index == cursor) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Label("Кинозал  ·  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 18, bold = true)
+                Label("OprawaTube  ·  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 18, bold = true)
                 if (status.isNotEmpty()) Label(status, 17, lines = 3)
                 if (percent >= 0) {
                     Meter(percent / 100f, Modifier.fillMaxWidth().height(4.dp))
@@ -224,7 +224,7 @@ fun UpdateScreen(back: () -> Unit) {
                 if (checked != null) {
                     Label("Новая версия  ·  ${checked.name} (${checked.code})", 17, bold = true)
                     Label(if (!allowed && permissionScreen(context) == null)
-                        "Разрешите установку для Кинозала в системных настройках телевизора, затем повторите проверку."
+                        "Разрешите установку для OprawaTube в системных настройках телевизора, затем повторите проверку."
                         else "Подпись совпадает с установленной версией. Установку нужно подтвердить в Android.",
                         15, Muted, lines = 3)
                     Label("SHA-256\n" + checked.digest.chunked(32).joinToString("\n"), 14, Muted, lines = 3)
@@ -241,8 +241,8 @@ fun UpdateScreen(back: () -> Unit) {
                             Label("Нажмите OK для проверки. Скачивание и установка запускаются отдельно.", 16, Muted, lines = 3)
                         }
                         1 -> {
-                            Label("Проверить KinozalTV.apk в папке загрузок приложения.", 16, Muted, lines = 3)
-                            Label("Android/data/${context.packageName}/files/Download/KinozalTV.apk", 14, Muted, lines = 3)
+                            Label("Проверить OprawaTube.apk в папке загрузок приложения.", 16, Muted, lines = 3)
+                            Label("Android/data/${context.packageName}/files/Download/OprawaTube.apk", 14, Muted, lines = 3)
                         }
                         else -> Label("Выберите APK в системном окне Android.", 16, Muted, lines = 2)
                     }

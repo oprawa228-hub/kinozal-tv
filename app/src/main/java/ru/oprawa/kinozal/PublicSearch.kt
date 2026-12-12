@@ -40,7 +40,7 @@ internal suspend fun publicSearch(
         request.useCaches = false
         request.connectTimeout = 4000
         request.readTimeout = 5000
-        request.setRequestProperty("User-Agent", "KinozalTV/0.4")
+        request.setRequestProperty("User-Agent", "OprawaTube/0.4")
         request.setRequestProperty("Accept-Language", "ru,en;q=0.5")
         request.setRequestProperty("Accept", "text/html")
         val begin = System.nanoTime()

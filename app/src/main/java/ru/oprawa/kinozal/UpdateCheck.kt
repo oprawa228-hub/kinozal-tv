@@ -25,7 +25,7 @@ internal fun verifyIdentity(
     trusted: Set<String>, signers: Set<String>, sdk: Int, minimum: Int
 ) {
     if (installed != candidate) throw UpdateRejected("Это APK другого приложения")
-    if (trusted.isEmpty() || trusted != signers) throw UpdateRejected("Подпись APK отличается от установленного Кинозала")
+    if (trusted.isEmpty() || trusted != signers) throw UpdateRejected("Подпись APK отличается от установленного OprawaTube")
     if (target <= current) throw UpdateRejected(if (target == current) "Эта версия уже установлена" else "Выбрана более старая версия")
     if (minimum > sdk) throw UpdateRejected("Нужно устройство с Android API $minimum или новее")
 }
@@ -87,7 +87,7 @@ internal suspend fun verifyArchive(file: File, supported: Set<String>) {
             }
             if (size != entry.size || crc.value != entry.crc) throw UpdateRejected("APK повреждён")
         }
-        if ("AndroidManifest.xml" !in seen || "classes.dex" !in seen) throw UpdateRejected("Нужен полный APK Кинозала")
+        if ("AndroidManifest.xml" !in seen || "classes.dex" !in seen) throw UpdateRejected("Нужен полный APK OprawaTube")
         if (abis.isNotEmpty() && abis.none { it in supported }) throw UpdateRejected("APK для другого процессора")
     }
 }
@@ -133,9 +133,9 @@ internal suspend fun readUpdate(context: Context, uri: Uri?, target: File, progr
     val (size, digest) = if (uri == null) {
         val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: throw UpdateRejected("Папка загрузок приложения недоступна")
-        val source = File(folder, "KinozalTV.apk")
+        val source = File(folder, "OprawaTube.apk").takeIf { it.isFile } ?: File(folder, "KinozalTV.apk")
         if (source.canonicalFile.parentFile != folder.canonicalFile || !source.isFile)
-            throw UpdateRejected("В папке загрузок приложения нет KinozalTV.apk")
+            throw UpdateRejected("В папке загрузок приложения нет OprawaTube.apk")
         source.inputStream().use { copy(it, source.length()) }
     } else {
         if (uri.scheme != "content") throw UpdateRejected("Не удалось получить доступ к документу")

@@ -10,7 +10,8 @@ import java.util.Locale
 internal enum class NativeAction(val title: String, val type: Int = C.TRACK_TYPE_UNKNOWN) {
     SAVE("Сохранить"), CHANNEL("Канал"), DETAILS("Описание"), COMMENTS("Комментарии"), DIM("Затемнение"), EDGE("К эфиру"), CHAT("Чат"), PLAY("Воспроизведение"),
     QUALITY("Качество", C.TRACK_TYPE_VIDEO), SPEED("Скорость"),
-    CAPTIONS("Субтитры", C.TRACK_TYPE_TEXT), AUDIO("Звук", C.TRACK_TYPE_AUDIO)
+    CAPTIONS("Субтитры", C.TRACK_TYPE_TEXT), AUDIO("Звук", C.TRACK_TYPE_AUDIO),
+    SETTINGS("Настройки"), MORE("Ещё")
 }
 
 internal data class NativeOption(

@@ -21,7 +21,7 @@ private val CatalogListWidth = 198.dp
 internal val CatalogPaneWidth = CatalogRailWidth + CatalogListWidth
 
 @Composable
-private fun Glyph(page: Page, tint: Color) {
+internal fun Glyph(page: Page, tint: Color) {
     val icon = when(page) {
         Page.SEARCH -> Icons.Outlined.Search
         Page.HOME -> Icons.Outlined.Home

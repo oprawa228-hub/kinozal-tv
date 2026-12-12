@@ -13,7 +13,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.*
 import kotlin.math.ceil
 
@@ -119,22 +118,11 @@ private fun Feeds(h: HomeState) {
 @Composable
 internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: TvAccount, play: (Film) -> Unit) {
     val host = checkNotNull(androidx.activity.compose.LocalActivity.current)
-    val needsIdentity = h.connected && (h.area == Area.SETTINGS || h.area == Area.ACCOUNT)
-    LaunchedEffect(h,needsIdentity) {
-        if(needsIdentity && (h.identity == null || h.profiles.isEmpty())) {
-            h.identityLoading = true
-            try {
-                h.profiles = tv.profiles()
-                h.identity = h.profiles.singleOrNull { it.selected }?.identity ?: tv.identity()
-            }
-            catch(e: CancellationException) { throw e }
-            catch(_: Exception) { /* Session actions remain available when the name is unavailable. */ }
-            finally { h.identityLoading = false }
-        }
-    }
-    if(h.area == Area.ACCOUNT) {
-        if(h.connected) ChannelSettings(h,tv) { h.area = h.beforeAccount }
-        else AccountScreen(false, tv::login, tv::logout, h.identity) { h.area = h.beforeAccount }
+    val fromSettings = h.area in listOf(Area.SETTINGS,Area.EDIT_PINS,Area.EDIT_SECTIONS) ||
+        h.area == Area.FIND && h.fromSettings || h.area == Area.ACCOUNT && h.beforeAccount == Area.SETTINGS
+    if(h.area == Area.ACCOUNT && !fromSettings) {
+        SettingsIdentity(h,tv)
+        AccountPanel(h,tv)
         return
     }
     ChannelContent(h)
@@ -145,41 +133,28 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
         if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null) {
             val items = h.picks()
             val wall = h.area == Area.WALL
-            PrefetchCards(h,items,if(wall) firstGridItem(h.index(items),3) else 0,if(wall) 6 else 3,6)
+            PrefetchCards(h,items,if(wall) firstGridItem(h.index(items),3) else 0,if(wall) 6 else 3,lib.prefetchRows * 3)
         }
     }
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
-    val fromSettings = h.area in listOf(Area.SETTINGS,Area.EDIT_PINS,Area.EDIT_SECTIONS) || h.area==Area.FIND && h.fromSettings
     Box(Modifier.fillMaxSize().background(Base)) {
         if(fromSettings) {
-            Box(if (h.area == Area.SETTINGS) Modifier else Modifier.clearAndSetSemantics {}) {
-                Settings(lib,{ h.area = Area.EDIT_PINS },changeProfile,{
-                    h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
-                    h.cursor = h.menu.size + h.pins.size
-                    if(h.page != Page.COLLECTION && h.page !in h.menu) h.home()
-                    h.area = Area.MENU
-                },{ h.area = Area.EDIT_SECTIONS },h::account,h.identity,h.identityLoading)
+            SettingsSurface(h,tv,changeProfile,false) {
+                h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
+                h.cursor = h.menu.size + h.pins.size
+                if(h.page != Page.COLLECTION && h.page !in h.menu) h.home()
+                h.area = Area.MENU
             }
-            if(h.area in listOf(Area.EDIT_PINS,Area.EDIT_SECTIONS)) {
-                Editor(h,h.area == Area.EDIT_SECTIONS) { h.area = Area.SETTINGS }
-            }
-        }
-        if(h.area == Area.WITHIN) {
+        } else if(h.area == Area.WITHIN) {
             Search(h.within, lib, false, ::open, { h.area = Area.LIST },
                 channelPosts = h.grid(), channelName = h.collection?.title)
         } else if(h.area == Area.FIND) {
             Search(h.find,lib,true,{ channel ->
-                if(h.fromSettings) {
-                    lib.pin(channel)
-                    h.pinIndex = h.pins.indexOfFirst { it.id==channel.id }+1
-                    h.area = Area.EDIT_PINS
-                } else {
-                    if(!lib.has("subscriptions",channel)) lib.toggle("subscriptions",channel)
-                    h.channel = channel.id
-                    h.area = Area.LIST
-                }
-            },{ h.area = if(h.fromSettings) Area.EDIT_PINS else Area.LIST })
-        } else if(!fromSettings) {
+                if(!lib.has("subscriptions",channel)) lib.toggle("subscriptions",channel)
+                h.channel = channel.id
+                h.area = Area.LIST
+            },{ h.area = Area.LIST })
+        } else {
             if(h.area != Area.SEARCH) RemoteHandler { h.handle(it,{host.finish()},::open) }
             val expanded = h.area == Area.MENU
             val split = h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION)

@@ -118,7 +118,7 @@ class HomeState(val lib: Library) {
     fun reason(f: Film): String = when {
         connected -> "На главной YouTube"
         featuredFilm.key == f.key && lib.start(f) > 0 -> "Вы остановились на " + stamp(lib.start(f)) + "."
-        else -> slate.firstOrNull { it.video.key == f.key }?.reason ?: "Из начальной подборки Кинозала."
+        else -> slate.firstOrNull { it.video.key == f.key }?.reason ?: "Из начальной подборки OprawaTube."
     }
     var accountError by mutableStateOf("")
     val continuations = mutableStateMapOf<String,String>()

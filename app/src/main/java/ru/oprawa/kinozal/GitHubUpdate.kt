@@ -22,9 +22,9 @@ private val sha256 = Regex("[0-9a-fA-F]{64}")
 
 private fun invalidIndex(): Nothing = throw UpdateRejected("Некорректные сведения об обновлении на GitHub")
 
-// Construct the only permissible release URL locally. The index cannot supply a different destination.
-internal class GitHubUpdate private constructor(val code: Long, val name: String, val size: Long, val digest: String) {
-    val url: String get() = "$RELEASES/v$name/KinozalTV-$name.apk"
+// Keep the former filename for older updaters. Both asset paths are built locally.
+internal class GitHubUpdate private constructor(val code: Long, val name: String, val size: Long, val digest: String,
+                                          val url: String) {
 
     companion object {
         fun parse(text: String): GitHubUpdate {
@@ -40,9 +40,9 @@ internal class GitHubUpdate private constructor(val code: Long, val name: String
             val digest = json.opt("sha256") as? String ?: invalidIndex()
             if (code !in 1L..Int.MAX_VALUE.toLong() || size !in 1L..MAX_APK ||
                 !previewName.matches(name) || !sha256.matches(digest)) invalidIndex()
-            val update = GitHubUpdate(code, name, size, digest.lowercase())
-            if (json.opt("url") != update.url) throw UpdateRejected("Неверная ссылка на APK в GitHub Releases")
-            return update
+            val url = listOf("OprawaTube","KinozalTV").map { "$RELEASES/v$name/$it-$name.apk" }
+                .firstOrNull { it == json.opt("url") } ?: throw UpdateRejected("Неверная ссылка на APK в GitHub Releases")
+            return GitHubUpdate(code,name,size,digest.lowercase(),url)
         }
     }
 
@@ -87,7 +87,7 @@ internal suspend fun <T> readGitHub(
             request.readTimeout = 10000
             request.setRequestProperty("Accept-Encoding", "identity")
             request.setRequestProperty("Cache-Control", "no-cache")
-            request.setRequestProperty("User-Agent", "KinozalTV")
+            request.setRequestProperty("User-Agent", "OprawaTube")
             val code = request.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val next = request.getHeaderField("Location").orEmpty()

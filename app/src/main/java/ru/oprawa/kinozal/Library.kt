@@ -110,6 +110,13 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     val chatVisible get() = flag("chatVisible",false)
     val chatSize get() = prefs.getInt("chatSize",1).coerceIn(0,2)
     val chatAvatars get() = flag("chatAvatars", true)
+    val chatLeft get() = flag("chatLeft",false)
+    val chatWidth get() = prefs.getInt("chatWidth",1).coerceIn(0,2)
+    val shortHint get() = flag("shortHint",false)
+    val shortBoost get() = boostOptions.getOrNull(prefs.getInt("shortBoost",2)) ?: 2f
+    val defaultSpeed get() = speedOptions.getOrNull(prefs.getInt("defaultSpeed",2)) ?: 1f
+    val prefetchRows get() = prefs.getInt("prefetchRows",2).coerceIn(0,2)
+    val bufferMode get() = prefs.getInt("bufferMode",1).coerceIn(0,2)
     val qualityCap get() = prefs.getInt("qualityCap",0).takeIf { it in qualityHeights } ?: 0
     val resume get() = flag("resume")
     private val cache = mutableStateMapOf<String,List<Film>>()
@@ -140,9 +147,21 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
             replace("history", listOf(film) + previous.take(149))
         }
     }
-    fun clearHistory() {
-        list("history").forEach { restart(it) }
-        replace("history",emptyList())
+    internal suspend fun clearGuestHistory(): Boolean {
+        if(signedIn) return false
+        val keys = prefs.all.keys.filter { it.startsWith("pos/") || it.startsWith("len/") || it == "history" }
+        if (!savePreferences(prefs, keys.associateWith { null })) return false
+        cache.remove("history")
+        revision++
+        return true
+    }
+    internal suspend fun putPins(ordered: List<Film>): Boolean {
+        if(signedIn) return false
+        val pins = ordered.filter { it.youtube && it.kind == Kind.CHANNEL }.distinctBy { it.id }
+        if(!persist(prefs,"pins",encodeFilms(pins))) return false
+        cache["pins"] = pins
+        revision++
+        return true
     }
     fun restart(film: Film) {
         if(signedIn) return

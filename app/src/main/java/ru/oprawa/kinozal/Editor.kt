@@ -18,6 +18,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 // The persisted order stays untouched until OK. Undo moves the same item to its old position.
@@ -34,6 +36,18 @@ internal data class EditorOrder<T>(val items: List<T>, val at: Int, val origin: 
     }
 }
 
+// On failure restore the original row and focus, including when a draft was
+// already visible during a long-OK move. Never retry a toggle automatically.
+internal suspend fun <T> commitEditorChange(
+    previous: T, proposed: T, write: suspend (T) -> Boolean, display: (T) -> Unit
+): Boolean {
+    val saved = try { write(proposed) }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { false }
+    display(if (saved) proposed else previous)
+    return saved
+}
+
 private data class EditRow(val page: Page? = null, val pin: Film? = null) {
     val title get() = page?.title ?: pin?.title ?: "Найти канал"
 }
@@ -41,6 +55,17 @@ private data class EditRow(val page: Page? = null, val pin: Film? = null) {
 @Composable
 fun Editor(state: HomeState, sections: Boolean, back: () -> Unit) {
     val lib = state.lib
+    val scope = rememberCoroutineScope()
+    var saving by remember(state,sections) { mutableStateOf(false) }
+    var message by remember(state,sections) {
+        mutableStateOf(state.message.takeIf { !sections && state.fromSettings && it.isNotBlank() })
+    }
+    LaunchedEffect(state,sections) {
+        if (!sections && state.fromSettings) {
+            if (state.message == message) state.message = ""
+            state.fromSettings = false
+        }
+    }
     var draft by remember(state, sections) {
         val items = if (sections) lib.order().map { EditRow(page = it) }
             else listOf(EditRow()) + state.pins.map { EditRow(pin = it) }
@@ -50,19 +75,36 @@ fun Editor(state: HomeState, sections: Boolean, back: () -> Unit) {
     val active = draft.items[draft.at]
     val lifted = draft.origin != null
     val isSearch = !sections && active.pin == null
-    val canMove = sections || (!isSearch && active.pin?.id.orEmpty() !in removed && state.pins.size > 1)
+    fun canMove(row: EditRow) = sections || (row.pin != null && row.pin.id !in removed && state.pins.size > 1)
     fun visible(row: EditRow) = row.page?.let { lib.flag(it.name) } ?: (row.pin?.id.orEmpty() !in removed)
-    fun visiblePins() = draft.items.mapNotNull { it.pin }.filterNot { it.id in removed }
+    fun visiblePins(order: EditorOrder<EditRow> = draft, hidden: Set<String> = removed) =
+        order.items.mapNotNull { it.pin }.filterNot { it.id in hidden }
+
+    fun <T> save(previous: T, proposed: T, write: suspend (T) -> Boolean, display: (T) -> Unit) {
+        saving = true
+        scope.launch {
+            try {
+                if (!commitEditorChange(previous,proposed,write,display))
+                    message = "Не удалось сохранить изменения. Проверьте свободное место."
+            } finally { saving = false }
+        }
+    }
+
     fun saveOrder() {
-        if (sections) {
-            val names = draft.items.mapNotNull { it.page?.name }.joinToString(",")
-            lib.prefs.edit().putString("order", names).apply()
-            lib.refreshSettings()
-        } else lib.replace("pins", visiblePins())
-        draft = draft.drop()
+        save(draft.cancel(),draft.drop(), { order ->
+            if (sections) {
+                val names = order.items.mapNotNull { it.page?.name }.joinToString(",")
+                persist(lib.prefs,"order",names)
+            } else lib.putPins(visiblePins(order))
+        }) {
+            draft = it
+            if (sections) lib.refreshSettings()
+        }
     }
 
     RemoteHandler { key ->
+        if (saving) return@RemoteHandler
+        message = null
         val current = draft.items[draft.at]
         when (key) {
             Remote.BACK, Remote.LEFT -> when {
@@ -77,20 +119,23 @@ fun Editor(state: HomeState, sections: Boolean, back: () -> Unit) {
                 val first = if (!sections && draft.origin != null) 1 else 0
                 draft = draft.move(next.coerceAtLeast(first))
             }
-            Remote.HOLD -> if (canMove && draft.origin == null) {
+            Remote.HOLD -> if (canMove(current) && draft.origin == null) {
                 draft = draft.lift()
-                if (!lib.flag("movedMenuItem", false)) lib.set("movedMenuItem", true)
             }
             Remote.OK -> when {
                 draft.origin != null -> saveOrder()
-                current.page != null -> lib.set(current.page.name, !visible(current))
+                current.page != null -> {
+                    val enabled = visible(current)
+                    save(enabled,!enabled,{ persist(lib.prefs,current.page.name,it) }) { lib.refreshSettings() }
+                }
                 current.pin != null -> {
                     val id = current.pin.id
-                    removed = if (id in removed) removed - id else removed + id
-                    lib.replace("pins", visiblePins())
+                    val hidden = if (id in removed) removed - id else removed + id
+                    save(removed,hidden,{ lib.putPins(visiblePins(hidden = it)) }) { removed = it }
                 }
                 else -> {
                     state.pinIndex = 0
+                    state.message = ""
                     state.findPin(true)
                 }
             }
@@ -133,8 +178,9 @@ fun Editor(state: HomeState, sections: Boolean, back: () -> Unit) {
             sections -> "OK  Скрыть"
             else -> "OK  Открепить"
         }
-        val hint = if (canMove && !lifted && !lib.flag("movedMenuItem", false)) "     Долгое OK  Переместить" else ""
-        Label(action + hint, 13, Muted)
+        val hint = if (canMove(active) && !lifted) "     Долгое OK  Переместить" else ""
+        Label(if (saving) "Сохраняем…" else message ?: (action + hint),13,
+            if (message == null) Muted else Color(0xffffb1a2))
     }
 }
 
@@ -162,8 +208,10 @@ private fun MenuPreview(state: HomeState, pages: List<Page>, pins: List<Film>, c
     Layout(modifier = Modifier.fillMaxWidth().fillMaxHeight(.95f).clip(Corner).clearAndSetSemantics {},
         content = {
             Box(Modifier.fillMaxSize().background(Base)) {
-                Poster(state.featuredFilm, Modifier.fillMaxSize())
-                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Base, Base.copy(.48f)))))
+                Box(Modifier.fillMaxSize().padding(start = CatalogPaneWidth)) {
+                    PreviewScene(.3f,0,Modifier.fillMaxSize())
+                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Base.copy(.65f),Base.copy(.2f)))))
+                }
                 Rail(state, true, pages, pins, cursor)
             }
         }

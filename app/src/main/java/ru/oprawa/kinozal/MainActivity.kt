@@ -22,6 +22,7 @@ fun stamp(ms: Long): String {
     else "%d:%02d".format(Locale.ROOT, s/60, s%60)
 }
 
+internal val LocalProfileSwitch = staticCompositionLocalOf<(Int) -> Unit> { error("Missing profile action") }
 internal val LocalLibrary = staticCompositionLocalOf<Library> { error("Missing profile") }
 
 enum class Remote { LEFT, RIGHT, UP, DOWN, OK, HOLD, BACK, PLAY, PAUSE, TOGGLE }
@@ -92,15 +93,16 @@ class MainActivity : ComponentActivity() {
                     val library = remember { Library(this,profile,connected) }
                     val density = LocalDensity.current
                     val textScale = if (library.flag("bigText",false)) 1.15f else 1f
+                    fun switchProfile(index: Int) {
+                        account.edit().putInt("profile",index).apply()
+                        profile = index
+                    }
                     CompositionLocalProvider(LocalLibrary provides library,
+                        LocalProfileSwitch provides ::switchProfile,
                         LocalTvAccount provides tv,
                         LocalDensity provides Density(density.density, density.fontScale * textScale)) {
                         var current by remember { mutableStateOf<Film?>(null) }
                         var guide by remember { mutableStateOf(false) }
-                        fun switchProfile(index: Int) {
-                            account.edit().putInt("profile",index).apply()
-                            profile = index
-                        }
                         val home = rememberSearchHome(library)
                         val film = current
                         // A channel opened over a paused player owns its own focus and feed. Keep

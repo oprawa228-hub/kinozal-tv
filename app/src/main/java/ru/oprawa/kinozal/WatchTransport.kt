@@ -7,7 +7,7 @@ import java.util.Locale
 import java.io.IOException
 
 internal enum class HistoryState(val label: String) {
-    READY("После начала воспроизведения Кинозал отправит просмотр и позицию в YouTube."),
+    READY("После начала воспроизведения OprawaTube отправит просмотр и позицию в YouTube."),
     SENDING("Отправляем данные о просмотре…"),
     RECEIVED("Запрос отправлен. Подтверждения из истории YouTube пока нет."),
     CHECKING("Проверяем, появился ли ролик в истории активного канала…"),

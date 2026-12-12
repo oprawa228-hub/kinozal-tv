@@ -1,32 +1,20 @@
 package ru.oprawa.kinozal
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Text
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.painterResource
-import androidx.compose.foundation.Image
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import ru.oprawa.kinozal.Setting.*
 
-private val previewGradient = Brush.linearGradient(
-    0f to Color(0xff23354d), .42f to Color(0xff455977),
-    .76f to Color(0xff463849), 1f to Color(0xff25222d)
-)
-private val previewShade = Brush.verticalGradient(
-    0f to Base.copy(.62f), .38f to Base.copy(.10f), .68f to Base.copy(.46f), 1f to Base.copy(.95f)
-)
-private const val exampleLength = 30_000L
 
 // Use only covers from the active profile and the catalogue. Never label a real video
 // with the synthetic sponsor intervals, or show the old profile's history while switching.
@@ -42,276 +30,296 @@ internal fun previewCover(item: Setting, videos: List<Film>, selected: Film?, ch
     }
 }
 
+
+internal val exampleShade = Brush.verticalGradient(0f to Color.Transparent,.43f to Color.Transparent,1f to Color(0xe5080a0f))
+private val exampleBorder = Color.White.copy(.11f)
+private val previewShape = RoundedCornerShape(17.dp)
+
+private fun SettingsGroup.explanation(signed: Boolean) = when(this) {
+    SettingsGroup.HOME -> if(signed) "Часы, размер текста, загрузка обложек и порядок разделов." else
+        "Часы, размер текста, загрузка обложек, разделы и закреплённые каналы."
+    SettingsGroup.PLAYER -> "Выберите кнопки под шкалой, язык, качество, скорость и время показа панели."
+    SettingsGroup.READING -> "Настройте текст, аватары и порядок комментариев. Видео можно ставить на паузу на время чтения."
+    SettingsGroup.LIVE -> "Выберите, с какой стороны открыть чат, сколько места ему отдать и как показывать сообщения."
+    SettingsGroup.SHORTS -> "Что делать после окончания ролика и как ускорять видео с пульта."
+    SettingsGroup.SPONSOR -> "Пропуск рекламных интеграций по разметке зрителей. Работает в записях, если для них есть метки."
+    SettingsGroup.EXTRA -> "Буфер видео, способ подключения, поиск, сведения о приложении и обновления."
+    SettingsGroup.ACCOUNT -> if(signed) "Выбор канала, история просмотров, поиск и управление входом." else
+        "Войдите с телефона, чтобы открыть персональные рекомендации, подписки и библиотеку YouTube."
+}
+
+private fun Setting.description(lib: Library, option: Int): String = when(this) {
+    ACCOUNT -> SettingsGroup.ACCOUNT.explanation(lib.signedIn)
+    CLOCK -> "Дата и время на главной, в разделе «Для вас» и часы на панели плеера."
+    MOTION -> "Плавное раскрытие меню и движение в примерах. При отключении сразу виден результат."
+    SECTIONS -> "OK скрывает раздел или возвращает его. Удерживайте OK, чтобы изменить порядок."
+    PINS -> "Быстрый доступ к каналам из меню. Можно переместить или убрать канал, сохранив подписку."
+    HIDDEN -> "Верните в рекомендации скрытое видео или канал."
+    LARGE -> "Размер текста в меню, каталоге и плеере. В подписках остаются две колонки."
+    PREFETCH -> if(option==0) "Загружать картинки только при появлении карточек на экране." else
+        "Заранее загрузить обложки и аватары для следующих ${if(option == 1) "трёх" else "шести"} карточек главной. Использует немного больше трафика."
+    BUTTONS -> "OK скрывает или возвращает кнопку. Удерживайте OK для перестановки. Пауза остаётся по центру."
+    RESUME -> when {
+        !lib.resume -> "Начинать видео сначала."
+        lib.signedIn -> "Начинать с позиции, которую вернул YouTube. Если позиции нет, ролик начнётся сначала."
+        !lib.flag("record") -> "Чтобы продолжать с места остановки, включите историю просмотров в «Дополнительно»."
+        else -> "При следующем открытии видео продолжится с места остановки."
+    }
+    QUALITY -> "Ограничение разрешения в автоматическом режиме. В плеере можно выбрать другое качество для одного видео."
+    TIMEOUT -> if(timeouts[option]==0) "Панель остаётся до нажатия «Назад»." else
+        "Панель скроется после последнего нажатия. Во время паузы и выбора дорожки она остаётся на экране."
+    SPEED -> "Скорость обычных видео при запуске. Применяется и к текущему видео после выхода из настроек."
+    SOUND -> if(option==0) "Автоматически выбирать русский звук, если он доступен. Язык меняется со следующего видео." else
+        "Предпочитать выбранный язык со следующего видео. Если дорожки нет, плеер выберет доступную."
+    SUBTITLES -> when(option) {
+        0 -> "Начинать следующие видео без субтитров."
+        1 -> "При следующем запуске выбор зависит от видео и настроек Android."
+        else -> "Включать субтитры на выбранном языке со следующего видео, если они доступны."
+    }
+    CAPTION_SIZE -> "Размер текста относительно высоты кадра. Язык можно выбрать отдельно."
+    READ_SIZE -> "Размер текста в описании, комментариях и ответах."
+    READ_AVATARS -> "Показывать аватары рядом с именами авторов комментариев и ответов."
+    RANK -> if(option==0) "Начинать с более свежих комментариев текущей страницы." else "Оставлять комментарии в порядке, который предлагает YouTube."
+    READ_PAUSE -> if(lib.flag("pauseOnRead",false)) "Остановить видео на время чтения. При выходе оно продолжится, если до этого шло." else "Пока открыты описание или комментарии, воспроизведение продолжается."
+    CHAT -> if(lib.chatVisible) "Открывать обсуждение вместе с эфиром, если чат доступен." else "Видео занимает весь экран. Открыть чат можно с панели эфира."
+    CHAT_SIDE, CHAT_WIDTH, CHAT_SIZE, CHAT_ICONS -> if(!lib.chatVisible)
+        "Пример открытого чата. Чтобы видеть его при запуске эфира, включите «Показывать чат»." else when(this) {
+        CHAT_SIDE -> "Оставить сообщения слева или справа. Кадр сохраняет пропорции."
+        CHAT_WIDTH -> "Увеличьте ширину для длинных сообщений или оставьте больше места видео."
+        CHAT_SIZE -> "Размер текста сообщений в прямом эфире."
+        else -> "Показывать аватары рядом с сообщениями зрителей."
+    }
+    REPEAT -> if(option == 1) "После окончания этот же ролик начнётся сначала." else "После окончания начнётся следующий доступный ролик."
+    AHEAD -> "Загружать обложку следующего Shorts заранее. Само видео и звук запустятся только при переходе."
+    BOOST -> if(option==0) "Удержание → не ускоряет Shorts." else "Удерживайте → для ускорения. Отпустите, чтобы вернуть обычную скорость."
+    HINT -> "Подсказка на панели Shorts напоминает, как перейти к следующему ролику."
+    SKIP -> when(SkipMode.entries[option]) {
+        SkipMode.AUTO -> "Перейти к концу интеграции. Сразу после пропуска нажмите OK, чтобы вернуться."
+        SkipMode.ASK -> "В начале интеграции появится «Пропустить». Нажмите OK для перехода к концу."
+        SkipMode.OFF -> "Воспроизводить ролик целиком. Цветные метки можно оставить на шкале."
+    }
+    MARKS -> "Показывать размеченные зрителями участки мятным цветом. Работает и с выключенным пропуском."
+    BUFFER -> when(option) {
+        0 -> "Меньше данных в памяти. Подходит для слабых приставок со стабильной сетью."
+        2 -> "Больше видео в запасе при перебоях сети. Требуется больше памяти, запуск может занять дольше."
+        else -> "Стандартный запас Media3. Меняйте, если видео часто останавливается или приставке не хватает памяти."
+    } + " Действует со следующего видео."
+    DIRECT -> "Если обычное видео не запускается, попробуйте сначала прямой поток. В нём может не быть выбора языков. Для эфиров остаётся HLS."
+    PROFILE -> "Переключить гостевые данные на этом телевизоре. Подключение канала YouTube выполняется отдельно."
+    INDEX -> "Для поиска дополнительных каналов подтверждённая фраза передаётся в Wikidata и Википедию."
+    RECORD -> "Сохранять на телевизоре просмотренные видео и позиции. Отключение оставляет прежние записи."
+    SAVE_SEARCH -> "Запоминать только подтверждённые фразы. Отключение скрывает прежние запросы."
+    CLEAR_VIEWS -> "Удалить просмотры и позиции гостя с этого ТВ. Поисковые запросы сохранятся."
+    CLEAR_SEARCH -> "Удалить поисковые запросы гостя с этого ТВ. Просмотры сохранятся."
+    ABOUT -> "Автор, версия и изменения последних выпусков."
+    UPDATE -> "Проверить обновления на GitHub или выбрать APK. Перед установкой OprawaTube сверит версию, пакет и подпись."
+}
+
 @Composable
-internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, identity: AccountIdentity?, identityLoading: Boolean) {
-    val profile = if (library.signedIn) "" else profiles[library.profile]
-    // Guest covers, subscriptions and watched positions do not describe an online account.
-    val guestPreview = !library.signedIn && item != ACCOUNT
-    val videos = if (!guestPreview) emptyList() else remember(library, library.revision) {
-        val hidden = library.list("hidden").map { it.key }.toSet()
-        val excluded = library.list("excluded").map { it.id }.toSet()
-        (library.list("feed.v3") + featured).distinctBy { it.key }.filter {
-            it.youtube && it.kind == Kind.VIDEO && it.key !in hidden && it.channelId !in excluded
+internal fun SettingsPreview(library: Library, item: Setting, cursor: Int?, identity: AccountIdentity?,
+                             loading: Boolean, group: SettingsGroup?) {
+    val option = cursor ?: item.selection(library).coerceAtLeast(0)
+    val value = if(cursor != null && item !in listOf(CLEAR_VIEWS,CLEAR_SEARCH,INDEX))
+        item.options(item.language(library))[cursor] else item.value(library)
+    val title = group?.title ?: item.title
+    val note = group?.explanation(library.signedIn) ?: item.description(library,option)
+    Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f/9).clip(previewShape).background(Color(0xff141619))
+            .border(1.dp,exampleBorder,previewShape)) {
+            AnimatedExample(library,if(group==SettingsGroup.EXTRA) ABOUT else item,option,value,identity,loading)
+        }
+        Spacer(Modifier.height(17.dp))
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Label(title,20,bold=true,modifier=Modifier.weight(1f,fill=false))
+            if(group==null && value.isNotBlank() && item !in listOf(ABOUT,PINS,HIDDEN,ACCOUNT)) {
+                Label("  ·  ",16,Muted)
+                Label(value,17,SettingsMint,true)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Label(note,15,Muted,lines=5)
+    }
+}
+
+@Composable
+internal fun previewElapsed(motion: Boolean): Long {
+    if(!motion) return 3000L
+    var elapsed by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while(true) {
+            val t = (withFrameNanos { it }-start)/1_000_000L
+            if(t-elapsed >= 33) elapsed = t
         }
     }
-    val selected = if (!guestPreview) null else when (item) {
-        RESUME -> library.unfinished()
-        RECORD -> if (library.flag("record")) library.list("history").firstOrNull { it.youtube } else null
-        else -> null
+    return elapsed
+}
+
+@Composable
+private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,value: String,
+                                      identity: AccountIdentity?,loading: Boolean) {
+    val motion = lib.flag("motion")
+    val stopped = item == READ_PAUSE && lib.flag("pauseOnRead",false)
+    val tick = key(item,if(item==TIMEOUT || item==SKIP || item==REPEAT || item==BOOST) option else 0) {
+        previewElapsed(motion && !stopped && item != PREFETCH)
     }
-    val channel = if (!guestPreview) null else {
-        library.list("pins").firstOrNull() ?: library.list("subscriptions").firstOrNull()
-    }
-    val sample = previewCover(item, videos, selected, channel?.id)
-    val mode = if (item == SKIP && cursor != null) SkipMode.entries[cursor] else library.mode
-    val timeout = if (item == TIMEOUT && cursor != null) timeouts[cursor] else library.timeout
-    val value = when (item) {
-        QUALITY, RANK, CAPTION_SIZE, CHAT_SIZE, READ_SIZE, REPEAT -> cursor?.let { item.options()[it] } ?: item.value(library)
-        SKIP -> modeLabel(mode)
-        TIMEOUT -> timeLabel(timeout)
-        PROFILE -> profiles[cursor ?: library.profile]
-        CLEAR_SEARCH, CLEAR_VIEWS -> profile
-        else -> item.value(library)
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(278.dp).clip(Corner).background(previewGradient)) {
-            if (sample != null) Poster(sample, Modifier.fillMaxSize(), large = true, backdrop = previewGradient)
-            Box(Modifier.fillMaxSize().background(previewShade))
-            when (item) {
+    val phase = previewPlayhead(tick)
+    when(item) {
+        MOTION,SECTIONS,PINS -> RailSample(lib,item,tick)
+        PREFETCH -> PreloadSample(option)
+        READ_SIZE, READ_AVATARS, RANK, READ_PAUSE -> ReadingSample(lib,item,option,phase,stopped)
+        CHAT,CHAT_ICONS,CHAT_SIZE,CHAT_SIDE,CHAT_WIDTH -> {
+            val left = if(item==CHAT_SIDE) option==0 else lib.chatLeft
+            val width = if(item==CHAT_WIDTH) option else lib.chatWidth
+            val size = if(item==CHAT_SIZE) option else lib.chatSize
+            if(!lib.chatVisible && item==CHAT) PreviewScene(phase,0,Modifier.fillMaxSize())
+            else {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    PreviewScene(phase,0,Modifier.align(if(left) Alignment.CenterEnd else Alignment.CenterStart)
+                        .fillMaxWidth(1f-chatPaneFraction(width)).aspectRatio(16f/9))
+                    ChatLayoutPreview(lib,left,width,size,phase,Modifier.fillMaxSize())
+                }
+            }
+        }
+        REPEAT,AHEAD,HINT,BOOST -> ShortsSample(lib,item,option,tick,motion)
+        BUTTONS,QUALITY,SPEED,TIMEOUT,SKIP,MARKS,RESUME,CAPTION_SIZE,SOUND,SUBTITLES ->
+            PlayerSample(lib,item,option,tick,motion,value)
+        else -> {
+            PreviewScene(phase,if(item==ABOUT || item==UPDATE || item==PROFILE || item==ACCOUNT) 1 else 0,Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(exampleShade))
+            when(item) {
+                CLOCK,LARGE -> {
+                    if(lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(15.dp)
+                        .background(Base.copy(.65f),CircleShape).padding(11.dp,6.dp)) { WatchClock() }
+                    Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
+                        Label("Закат у озера",25,bold=true)
+                        Label("Лесные истории   ·   8 минут",14,White)
+                    }
+                }
                 ACCOUNT -> {
-                    Box(Modifier.align(Alignment.TopStart).padding(24.dp)) {
-                        if(identity != null) Avatar(Film("me",identity.name,identity.name,kind=Kind.CHANNEL,thumb=identity.avatar),72)
-                        else Image(painterResource(R.drawable.mark), null, Modifier.size(48.dp))
-                    }
-                    Column(Modifier.align(Alignment.BottomStart).padding(24.dp)) {
-                        val heading = when {
-                            !library.signedIn -> "Вход с телефона"
-                            identity != null -> identity.name.ifBlank { identity.handle }
-                            identityLoading -> "Загружаем профиль…"
-                            else -> "Имя пока недоступно"
-                        }
-                        Label(heading, 27, bold = true, lines=2)
-                        Spacer(Modifier.height(6.dp))
+                    Column(Modifier.align(Alignment.BottomStart).padding(22.dp), verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                        if(lib.signedIn && identity!=null) Avatar(identity.portrait(),54)
+                        else SettingGlyph(ACCOUNT,null,White,Modifier.size(37.dp))
                         Label(when {
-                            !library.signedIn -> "Рекомендации и подписки YouTube"
-                            identity != null && identity.handle.isNotBlank() && identity.handle != heading -> identity.handle
-                            else -> "Аккаунт YouTube"
-                        }, 16, lines = 2)
+                            !lib.signedIn -> "Вход с телефона"
+                            identity!=null -> identity.name.ifBlank { identity.handle }
+                            loading -> "Получаем имя…"
+                            else -> "Имя пока недоступно"
+                        },23,bold=true)
+                        if(lib.signedIn && identity!=null && identity.handle.isNotEmpty() && identity.handle!=identity.name)
+                            Label(identity.handle,15)
                     }
                 }
-                CLOCK, RESUME, RECORD -> {
-                    if (item == CLOCK && library.flag("clock")) {
-                        Box(Modifier.align(Alignment.TopEnd).padding(18.dp)) { WatchClock() }
-                    }
-                    Column(Modifier.align(Alignment.BottomStart).padding(21.dp)) {
-                        if (sample != null) {
-                            Label(sample.author, 15, bold = true)
-                            Spacer(Modifier.height(6.dp))
-                            Label(sample.title, 23, bold = true, lines = 2)
-                        } else when (item) {
-                            RESUME -> Label(when {
-                                !library.resume -> "С начала"
-                                library.signedIn -> "С позиции YouTube"
-                                library.flag("record") -> "Нет начатых видео"
-                                else -> "С начала"
-                            },23,bold=true)
-                            RECORD -> Label(if (library.flag("record")) "История пока пуста" else "История отключена", 23, bold = true)
-                            else -> Label("Главная", 23, bold = true)
-                        }
-                        if (item == RESUME && sample != null) {
-                            val position = library.start(sample)
-                            val length = library.duration(sample)
-                            if (position > 0 && length > 0) {
-                                Spacer(Modifier.height(9.dp))
-                                Meter(position.toFloat() / length, Modifier.fillMaxWidth(.7f).height(4.dp))
-                                Label("Продолжить с " + stamp(position), 15)
-                            }
-                        }
-                    }
+                ABOUT,UPDATE -> Column(Modifier.align(Alignment.BottomStart).padding(22.dp),
+                    verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    Image(painterResource(R.drawable.mark),null,Modifier.size(45.dp))
+                    Label("OprawaTube",25,bold=true)
+                    Label("GitHub Releases   ·   "+BuildConfig.VERSION_NAME,15)
                 }
-                SECTIONS, MOTION, PINS -> MenuExample(library, item)
-                CHAT, CHAT_SIZE, CHAT_ICONS -> {
-                    Column(Modifier.align(Alignment.BottomEnd).width(260.dp).fillMaxHeight().background(Base.copy(.93f)).padding(15.dp),
-                        verticalArrangement = Arrangement.Center) {
-                        if(item==CHAT && !library.chatVisible) Label("Чат скрыт", 16, Muted)
-                        else ChatBubblePreview(if(item==CHAT_SIZE && cursor!=null) cursor else library.chatSize,library.chatAvatars)
-                    }
-                }
-                READ_AVATARS, READ_SIZE, RANK, READ_PAUSE -> {
-                    if (item == READ_PAUSE) {
-                        Box(Modifier.align(Alignment.CenterStart).padding(start=16.dp)
-                            .background(Base.copy(.87f),CircleShape).padding(14.dp,8.dp)) {
-                            Label(if (library.flag("pauseOnRead",false)) "Пауза" else "Видео идёт",15,bold=true)
-                        }
-                    }
-                    val font = readingSizes[if(item==READ_SIZE && cursor!=null) cursor else library.readingSize]
-                    Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(295.dp).background(Base.copy(.96f)).padding(19.dp),
-                        verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                        Label(if(item == RANK) value else "Комментарии",18,bold=true)
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            if(library.flag("discussionAvatars")) Avatar(Film("K","Кинозал","Кинозал",kind=Kind.CHANNEL),35)
-                            Label("Кинозал",16,bold=true)
-                        }
-                        Text("Так выглядит длинный комментарий. Текст переносится внутри панели.",color=White,
-                            fontSize=font.sp,lineHeight=(font*1.3f).sp)
-                    }
-                }
-                REPEAT, AHEAD -> ShortExample(item, value, library, videos.filter { it.short }.take(2))
-                CAPTION_SIZE -> CaptionExample(cursor ?: library.captionSize)
-                TIMEOUT -> TimerExample(timeout, sample)
-                MARKS, SKIP -> {
-                    if (mode != SkipMode.OFF) {
-                        Label(if (mode == SkipMode.AUTO) "Интеграция пропущена · Вернуть" else "Интеграция · Пропустить",
-                            15, bold = true, modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp)
-                                .background(Panel, Corner).padding(14.dp, 9.dp))
-                    }
-                    Column(Modifier.align(Alignment.BottomStart).padding(22.dp)) {
-                        Label("Пример разметки", 22, bold = true)
-                        Spacer(Modifier.height(8.dp))
-                        val markers = if (library.marks) listOf(Segment(5000, 12000), Segment(20000, 24000)) else emptyList()
-                        Timeline(if (mode == SkipMode.AUTO) 12000L else 5000L, exampleLength, markers, stamp(exampleLength))
-                    }
-                }
-                else -> Column(Modifier.align(Alignment.BottomStart).padding(22.dp)) {
-                    when (item) {
-                        INDEX -> Label("Wikidata и Википедия", 23, bold = true)
-                        LARGE -> { Label("Для вас", 23,bold=true); if (sample != null) Label(sample.title,16,bold=true,lines=2) }
-                        DIRECT -> Label(if (library.flag("directVideo",false)) "Сначала прямой поток" else "Автовыбор потока", 21,bold=true)
-                        QUALITY -> Label("Качество  ·  $value", 22,bold=true)
-                        HIDDEN -> {
-                            Label("Скрыто видео  ·  " + library.list("hidden").size, 17)
-                            Label("Каналы  ·  " + library.list("excluded").size,17)
-                        }
-                        UPDATE -> { Label("Обновление с GitHub", 21,bold=true); Label("Установлена " + BuildConfig.VERSION_NAME, 17) }
-                        PROFILE -> Label(value, 27, bold = true)
-                        ABOUT -> {
-                            Image(painterResource(R.drawable.mark), null, Modifier.size(50.dp))
-                            Label("Кинозал", 29, bold = true)
-                            Label("Oprawa   ·   ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 17)
-                        }
-                        CLEAR_VIEWS, CLEAR_SEARCH, SAVE_SEARCH -> {
-                            val count = if (item == CLEAR_VIEWS) library.list("history").size
-                            else readQueries(library.prefs.getString(HISTORY_KEY, null) ?: "[]").size
-                            Label(profile, 23, bold = true)
-                            Label(if (item == CLEAR_VIEWS) "Просмотров в истории · $count" else "Запросов в истории · $count", 16)
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(15.dp))
-        Label(listOf(item.title, value).filter(String::isNotEmpty).joinToString("  ·  "), 18, bold = true)
-        Spacer(Modifier.height(7.dp))
-        val note = when (item) {
-            ACCOUNT -> if (library.signedIn)
-                "Нажмите ОК, чтобы выбрать канал или настроить историю просмотров."
-            else "Нажмите ОК и подтвердите вход на телефоне."
-            CLOCK -> "Дата и время на главной и в разделе «Для вас»."
-            MOTION -> "Плавное раскрытие бокового меню."
-            SECTIONS -> "Порядок разделов и их видимость в боковом меню."
-            PINS -> "Быстрый доступ к каналам в меню. Подписки сохраняются отдельно."
-            RESUME -> when {
-                library.signedIn && library.resume -> "Если YouTube передал позицию просмотра, видео продолжится с этого места. Отправка истории настраивается в аккаунте."
-                library.signedIn -> "Видео начинается с первой секунды. Эта настройка не отключает историю YouTube."
-                !library.flag("record") -> "Чтобы запоминать позицию, включите историю просмотров."
-                !library.resume -> "Видео начинается с первой секунды."
-                library.unfinished() == null -> "После выхода из ролика просмотр можно будет продолжить."
-                else -> "При повторном открытии видео продолжится с сохранённого места."
-            }
-            TIMEOUT -> "Через сколько секунд плеер скроет панель управления. На паузе панель остаётся."
-            SKIP, MARKS -> "Пропускает отмеченные зрителями интеграции в роликах. Без эфиров и рекламы YouTube. " +
-                "Сервису sponsor.ajay.app передаются 4 знака хеша ID. Метки CC BY-NC-SA 4.0."
-            CAPTION_SIZE -> "Язык выбирается в плеере. Если в следующем ролике есть такие субтитры, Кинозал включит их автоматически."
-            DIRECT -> "Если ролики не запускаются, попробуйте сначала прямой поток. В нём качество выбирается при запуске, выбор звука и субтитров может быть недоступен. Эфиры продолжат работать через HLS."
-            QUALITY -> "Ограничение разрешения при автоматическом выборе качества. Набор дорожек зависит от видео. Ручной выбор действует до закрытия ролика."
-            HIDDEN -> "Верните скрытый ролик или канал в рекомендации. Подписки и библиотека не изменятся."
-            LARGE -> "Размер текста в меню, каталоге и плеере. В подписках остаются две колонки."
-            READ_SIZE -> "Размер текста в описании, комментариях и ответах."
-            READ_AVATARS -> "Показывать аватары авторов комментариев и ответов."
-            READ_PAUSE -> "При открытии описания или комментариев ролик встанет на паузу. После выхода продолжится, только если до чтения он шёл."
-            RANK -> "Можно оставить порядок YouTube или сначала показать свежие комментарии на текущей странице."
-            CHAT, CHAT_SIZE, CHAT_ICONS -> "Чат доступен в эфирах с открытым обсуждением. В чате нажмите → для чтения. OK возвращает к свежим сообщениям."
-            REPEAT -> "Когда ролик закончится, можно перейти к следующему или посмотреть этот ещё раз."
-            AHEAD -> "После остановки на Shorts загружается обложка следующего ролика. Второе видео и звук не запускаются."
-            UPDATE -> "Проверьте обновления на GitHub или выберите файл APK. Кинозал сверит версию, пакет и подпись. Установку нужно подтвердить в Android."
-            PROFILE -> "История, закрепления, сохранённые и отложенные видео хранятся на телевизоре отдельно для каждого профиля."
-            INDEX -> "Для поиска дополнительных каналов приложение передаст подтверждённые запросы внешним сервисам Wikidata и Википедии."
-            RECORD -> "История сохраняет просмотренные видео и позиции. Отключение оставляет прежние записи."
-            CLEAR_VIEWS -> "Из профиля «$profile» будут удалены просмотренные видео из истории и их позиции. Запросы сохранятся."
-            SAVE_SEARCH -> "Запоминаются только подтверждённые фразы. Отключение скрывает прежние запросы и останавливает запись."
-            CLEAR_SEARCH -> "Из профиля «$profile» будут удалены все поисковые запросы. Просмотры сохранятся."
-            ABOUT -> "Кинозал — независимое приложение для Android TV. В плеере можно выбирать качество видео и пропускать интеграции с помощью SponsorBlock."
-        }
-        Label(note, 15, Muted, lines = 5)
-    }
-}
-
-@Composable
-private fun MenuExample(library: Library, item: Setting) {
-    val animate = item == MOTION && library.flag("motion")
-    var ready by remember(animate) { mutableStateOf(!animate) }
-    LaunchedEffect(animate) {
-        if (animate) {
-            delay(350)
-            ready = true
-        }
-    }
-    val width by animateDpAsState(if (ready) 222.dp else 42.dp, tween(192), label = "menu")
-    Column(Modifier.fillMaxHeight().width(if (animate) width else 222.dp)
-        .background(Base.copy(.94f)).clip(Corner).padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        if (item == PINS) {
-            val pins = library.list("pins")
-            Label("Закреплённые", 14, Muted)
-            if (pins.isEmpty()) Label("Пока нет каналов", 15)
-            pins.take(6).forEach {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Avatar(it, 24)
-                    Label(it.title, 15)
-                }
-            }
-        } else {
-            library.sections().forEach { page ->
-                Label(page.title, 15, if (page == Page.HOME) White else Muted, page == Page.HOME)
+                else -> DataSample(lib,item,value,option,phase)
             }
         }
     }
 }
 
 @Composable
-private fun BoxScope.TimerExample(seconds: Int, sample: Film?) {
-    var visible by remember(seconds) { mutableStateOf(true) }
-    LaunchedEffect(seconds) {
-        if (seconds > 0) {
-            delay(seconds * 1000L)
-            visible = false
-        }
+private fun BoxScope.DataSample(lib: Library, item: Setting, value: String, option: Int, phase: Float) {
+    val text = when(item) {
+        PROFILE -> value
+        DIRECT -> if(lib.flag("directVideo",false)) "Сначала прямой поток" else "Автовыбор потока"
+        HIDDEN -> "Скрыто видео и каналов   ·   "+value
+        CLEAR_SEARCH,SAVE_SEARCH -> "Запросов в истории   ·   "+readQueries(lib.prefs.getString(HISTORY_KEY,null)?:"[]").size
+        CLEAR_VIEWS,RECORD -> "Видео в истории   ·   "+lib.list("history").size
+        INDEX -> "Wikidata и Википедия"
+        BUFFER -> value+" буфер"
+        else -> item.title
     }
-    if (visible) Column(Modifier.align(Alignment.BottomCenter).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val duration = sample?.length?.takeIf { it > 0 } ?: exampleLength
-        Label(sample?.title ?: "Панель плеера", 20, bold = true)
-        Timeline(duration / 5, duration, emptyList(), stamp(duration))
-        Row(Modifier.align(Alignment.CenterHorizontally).size(36.dp).background(White, CircleShape),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            repeat(2) { Box(Modifier.padding(2.dp).size(4.dp, 15.dp).background(Base)) }
+    Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        SettingGlyph(item,null,White,Modifier.size(30.dp))
+        Label(text,21,bold=true,lines=2)
+        if(item==BUFFER) {
+            val target = when(option) { 0 -> .27f; 1 -> .66f; else -> 1f }
+            val level = if(lib.flag("motion")) ((phase % .5f) * 5).coerceAtMost(1f) else 1f
+            Box(Modifier.fillMaxWidth().height(7.dp).background(Color.White.copy(.28f),CircleShape)) {
+                Box(Modifier.fillMaxWidth(level*target).fillMaxHeight().background(SettingsMint,CircleShape))
+            }
         }
     }
 }
+
 @Composable
-private fun BoxScope.ShortExample(item: Setting, value: String, library: Library, images: List<Film>) {
-    val repeat = if(item == REPEAT) value == "Повтор" else library.flag("shortRepeat",false)
-    val motion = library.flag("motion")
-    var tick by remember(repeat,motion) { mutableIntStateOf(0) }
-    LaunchedEffect(repeat,motion) {
-        if(motion) while(true) { delay(80); tick = (tick+1) % 70 }
+private fun BoxScope.RailSample(lib: Library,item: Setting,tick: Long) {
+    val until = tick%4000L
+    val expansion = if(item!=MOTION || !lib.flag("motion")) 1f else when {
+        until<450 -> 0f
+        until<642 -> (until-450)/192f
+        until<3150 -> 1f
+        else -> (1f-(until-3150)/192f).coerceAtLeast(0f)
     }
-    val i = if(repeat || images.size < 2) 0 else tick / 35
-    Box(Modifier.fillMaxSize().background(Base.copy(.72f)),contentAlignment=Alignment.Center) {
-        Box(Modifier.fillMaxHeight().aspectRatio(9f/16).background(previewGradient), contentAlignment=Alignment.Center) {
-            if (images.isEmpty()) Label("Shorts", 23, bold = true)
-            else Poster(images[i],Modifier.fillMaxSize(),backdrop=previewGradient)
-            Meter(if(motion) (tick%35)/34f else .7f,Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp))
+    PreviewScene(previewPlayhead(tick),0,Modifier.fillMaxSize().graphicsLayer { translationX = size.width*.26f*expansion })
+    val pins = lib.list("pins")
+    val pages = lib.sections()
+    Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width((46+143*expansion).dp)
+        .clipToBounds().background(Base.copy(.97f))) {
+        Column(Modifier.wrapContentWidth(Alignment.Start,unbounded=true).width(189.dp).align(Alignment.CenterStart).fillMaxHeight().padding(8.dp),
+            verticalArrangement=Arrangement.Center) {
+            if(item == PINS && pins.isEmpty()) Label("Нет закреплений",15,Muted,modifier=Modifier.padding(10.dp))
+            else if(item==PINS) pins.take(6).forEach {
+                Row(Modifier.height(38.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                    Avatar(it,29)
+                    Label(it.title,14)
+                }
+            }
+            else pages.forEach { page ->
+                Row(Modifier.height(38.dp).fillMaxWidth().background(if(page==Page.HOME) Panel else Color.Transparent, Corner),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.width(30.dp),contentAlignment=Alignment.Center) { Glyph(page,White) }
+                    Label(page.title,14,bold=page==Page.HOME)
+                }
+            }
         }
-        if(item==AHEAD && library.flag("shortAhead") && images.size>1) Poster(images[1-i],Modifier.align(Alignment.CenterEnd).padding(end=20.dp).size(60.dp,106.dp))
+    }
+}
+
+@Composable
+private fun PreloadSample(ahead: Int) {
+    Column(Modifier.fillMaxSize().background(Panel).padding(horizontal=30.dp,vertical=10.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        repeat(3) { row ->
+            Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                repeat(3) { col ->
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(Corner).background(White.copy(.06f))) {
+                        if(row<=ahead) PreviewScene(.3f,(row+col)%3,Modifier.fillMaxSize())
+                        if(row>0) Box(Modifier.fillMaxSize().background(Base.copy(.36f)))
+                        if(row==0 && col==0) Box(Modifier.fillMaxSize().border(3.dp,White,Corner))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ReadingSample(lib: Library,item: Setting,option: Int,phase: Float,paused: Boolean) {
+    val font = readingSizes[if(item==READ_SIZE) option else lib.readingSize]
+    val rank = if(item==RANK) option==1 else lib.flag("rankComments",false)
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(.48f).aspectRatio(16f/9).clipToBounds()) {
+            PreviewScene(phase,0,Modifier.fillMaxSize())
+            if(paused) Row(Modifier.align(Alignment.Center).size(42.dp).background(Base.copy(.64f),CircleShape),
+                horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                repeat(2) { Box(Modifier.padding(2.dp).size(4.dp,15.dp).background(White)) }
+            }
+        }
+        Column(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.52f).fillMaxHeight().background(Color(0xff17191d))
+            .padding(15.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Label("Комментарии",17,bold=true)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(lib.flag("discussionAvatars")) Avatar(if(rank) Film("m","Миша","Миша",kind=Kind.CHANNEL) else Film("l","Лера","Лера",kind=Kind.CHANNEL),28)
+                Label(if(rank) "Миша  ·  2 дня" else "Лера  ·  5 мин",13,Muted)
+            }
+            Label(if(rank) "Сколько оттенков у неба! А как тихо становится над озером к вечеру." else
+                "Заметили, как лисёнок слушает птиц? Даже ушами шевелит.",font,lines=5)
+        }
     }
 }

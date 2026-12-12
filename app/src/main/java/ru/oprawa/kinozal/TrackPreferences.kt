@@ -8,9 +8,9 @@ import androidx.media3.common.TrackSelectionParameters
 import ru.oprawa.kinozal.NativeAction.AUDIO
 import ru.oprawa.kinozal.NativeAction.CAPTIONS
 
-private const val AUDIO_TAG = "track.audio.language"
-private const val TEXT_TAG = "track.text.language"
-private const val TEXT_OFF = "-"
+internal const val AUDIO_TAG = "track.audio.language"
+internal const val TEXT_TAG = "track.text.language"
+internal const val TEXT_OFF = "-"
 
 internal data class TrackDefaults(val audio: String?, val captions: String?, val captionsOff: Boolean) {
     // The automatic choice must never become an explicit choice on disk.

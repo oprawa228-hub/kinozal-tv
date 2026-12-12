@@ -23,7 +23,7 @@ private suspend fun discussionGet(url: String): String = withContext(Dispatchers
         c.instanceFollowRedirects = false
         c.connectTimeout = 4000
         c.readTimeout = 5000
-        c.setRequestProperty("User-Agent","KinozalTV/0.3")
+        c.setRequestProperty("User-Agent","OprawaTube/0.4")
         val status = c.responseCode
         if (status != 200) {
             val error = c.errorStream?.bufferedReader()?.use { val buf = CharArray(8192); String(buf, 0, it.read(buf).coerceAtLeast(0)) }.orEmpty()

@@ -129,7 +129,7 @@ internal fun AccountScreen(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Image(painterResource(R.drawable.mark), null, Modifier.size(29.dp))
-                Label("Кинозал", 18, bold = true)
+                Label("OprawaTube", 18, bold = true)
             }
             Spacer(Modifier.height(23.dp))
             when {
@@ -148,7 +148,7 @@ internal fun AccountScreen(
                 confirming -> {
                     Label("Отключить YouTube?", 31, bold = true)
                     Spacer(Modifier.height(14.dp))
-                    Label("Кинозал больше не сможет получать данные этого аккаунта. Для подключения потребуется снова войти с телефона.",
+                    Label("OprawaTube больше не сможет получать данные этого аккаунта. Для подключения потребуется снова войти с телефона.",
                         17, Muted, lines = 5)
                 }
                 signedIn -> {
@@ -161,10 +161,10 @@ internal fun AccountScreen(
                 else -> {
                     Label("Вход в YouTube", 34, bold = true)
                     Spacer(Modifier.height(14.dp))
-                    Label("Кинозал — неофициальный клиент. Google может запросить право управлять YouTube. Кинозал читает ваши ленты и может отправлять просмотры с вашего согласия.",
+                    Label("OprawaTube — неофициальный клиент. Google может запросить право управлять YouTube. OprawaTube читает ваши ленты и может отправлять просмотры с вашего согласия.",
                         17, Muted, lines = 5)
                     Spacer(Modifier.height(12.dp))
-                    Label("Google может назвать сеанс «YouTube на телевизоре». Подтверждайте только свой запрос на сайте Google или YouTube. Не вводите пароль в Кинозале.",
+                    Label("Google может назвать сеанс «YouTube на телевизоре». Подтверждайте только свой запрос на сайте Google или YouTube. Не вводите пароль в OprawaTube.",
                         16, lines = 5)
                 }
             }
@@ -207,7 +207,7 @@ private fun CodeInstructions(code: TvCode) {
     Text(code.code, color = White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
         fontSize = size.sp, lineHeight = (size * 1.18f).sp, letterSpacing = 2.sp)
     Spacer(Modifier.height(10.dp))
-    Label("Подтвердите доступ для Кинозала. Никому не сообщайте код.", 15, Muted, lines = 3)
+    Label("Подтвердите доступ для OprawaTube. Никому не сообщайте код.", 15, Muted, lines = 3)
 }
 
 @Composable

@@ -114,7 +114,7 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                     Label(title,16,if(lit) Base else White,lit,modifier=Modifier.weight(1f))
                     if(i<2) {
                         val on = if(i==0) enabled else search
-                        Label(if(on) "Вкл" else "Выкл",15,if(lit) Panel else Muted)
+                        SettingSwitch(on,lit)
                     }
                 }
             }
@@ -131,7 +131,7 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
                 busy -> "Проверяем выбранный канал…"
                 failed -> "YouTube не подтвердил смену. Сохранён прежний канал. Можно войти заново по QR-коду."
                 focus == 0 && enabled -> status.label
-                focus == 0 -> "Кинозал не отправляет просмотры и позиции в YouTube. Нажмите ОК, чтобы включить."
+                focus == 0 -> "OprawaTube не отправляет просмотры и позиции в YouTube. Нажмите ОК, чтобы включить."
                 focus == 1 && search -> "Подтверждённые запросы идут в YouTube от этого канала. Их сохранение зависит от настроек YouTube."
                 focus == 1 -> "Нажмите ОК, чтобы искать от имени канала. YouTube может сохранить отправленные фразы в истории поиска."
                 target != null -> "Нажмите ОК, чтобы открыть подписки, историю и рекомендации этого канала."
@@ -143,4 +143,4 @@ internal fun ChannelSettings(h: HomeState, tv: TvAccount, back:()->Unit) {
     }
 }
 
-private fun AccountIdentity.portrait() = Film("me",name,name,kind=Kind.CHANNEL,thumb=avatar)
+internal fun AccountIdentity.portrait() = Film("me",name,name,kind=Kind.CHANNEL,thumb=avatar)

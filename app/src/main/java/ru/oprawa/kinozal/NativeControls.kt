@@ -43,7 +43,7 @@ private fun TransportText(value: String, size: Int = 15, color: Color = foregrou
 }
 
 @Composable
-internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sponsorStatus: String, dockedChoices: Boolean) {
+internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, dockedChoices: Boolean) {
     val error = s.error
     if (error != null) {
         Column(Modifier.align(Alignment.Center).background(ink,RoundedCornerShape(20.dp)).padding(32.dp),
@@ -70,9 +70,14 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sp
             } else if (s.ended) {
                 TransportText(if (s.live) "Эфир завершён" else "Видео закончилось", 19, bold = true,
                     modifier = Modifier.align(Alignment.Center).background(ink, CircleShape).padding(22.dp, 12.dp))
+            } else if (s.shortBoost > 1f) {
+                TransportText(speedLabel(s.shortBoost),16,bold=true,
+                    modifier=Modifier.align(Alignment.TopCenter).padding(top=28.dp)
+                        .background(Color(0xE617191D),CircleShape).padding(15.dp,7.dp))
             }
         }
-        NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers, sponsorStatus)
+        NativePanel.BAR, NativePanel.SEEK -> Transport(s, markers)
+        NativePanel.MORE -> MoreButtons(s)
         NativePanel.CHAPTERS -> ChapterRibbon(s)
         NativePanel.CHOICES -> if (!dockedChoices) SelectTrack(s)
         NativePanel.INFO -> Details(s)
@@ -98,17 +103,13 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, sp
 }
 
 @Composable
-private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsorStatus: String) {
+private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
     val seeking = s.panel == NativePanel.SEEK
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
         0f to if (seeking) Color.Transparent else Color(0x99000000),
         .26f to Color.Transparent, .46f to Color.Transparent, 1f to Color(0xFA000000)
     )))
-    if (!seeking) {
-        if (!s.live && !s.film.short && sponsorStatus.isNotBlank()) {
-            TransportText(sponsorStatus,14,foreground,bold = true,
-                modifier = Modifier.align(Alignment.TopStart).padding(36.dp,27.dp).fillMaxWidth(.65f))
-        }
+    if (!seeking && s.clockVisible) {
         var time by remember { mutableStateOf(LocalTime.now()) }
         LaunchedEffect(Unit) {
             while (true) {
@@ -144,6 +145,8 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
                         RoundedCornerShape(6.dp)).padding(9.dp,4.dp))
                 if (s.byline.youtube) Avatar(s.byline,30)
                 TransportText(s.byline.author,16,bold = true,modifier = Modifier.weight(1f))
+                if (s.shortHint) TransportText("Следующий ролик  ↓",14,bold = true,
+                    modifier = Modifier.background(Color(0xD91B1D1F),CircleShape).padding(13.dp,6.dp))
                 s.chapters.getOrNull(s.currentChapter())?.let {
                     TransportText("${it.title}  ↓",14,bold = true,modifier = Modifier.widthIn(max = 346.dp)
                         .background(Color(0xD91B1D1F),CircleShape).padding(13.dp,6.dp))
@@ -157,11 +160,11 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>, sponsor
         }
         if (!seeking) {
             Spacer(Modifier.height(1.dp))
-            Box(Modifier.fillMaxWidth()) {
-                val center = s.actions.indexOf(PLAY)
-                Group(s, s.actions.take(center), Modifier.align(Alignment.CenterStart))
-                Button(s, PLAY, Modifier.align(Alignment.Center))
-                Group(s, s.actions.drop(center + 1), Modifier.align(Alignment.CenterEnd))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val width = maxWidth.value.toInt()
+                val strip = s.displayStrip(width)
+                SideEffect { s.fitButtons(width) }
+                TransportButtons(strip,strip.anchor(s.command),s)
             }
         }
     }
@@ -221,93 +224,86 @@ internal fun Timeline(point: Long, length: Long, markers: List<Segment>, end: St
 }
 
 @Composable
-private fun Group(s: NativeSession, actions: List<NativeAction>, modifier: Modifier) {
-    if (actions.isEmpty()) return
-    Row(modifier.background(Color(0xE5131416),CircleShape).padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        for (action in actions) Button(s, action, Modifier)
+internal fun TransportButtons(strip: PlayerStrip, selected: NativeAction, s: NativeSession? = null) {
+    Box(Modifier.fillMaxWidth()) {
+        for ((buttons,side) in listOf(strip.left to Alignment.CenterStart,strip.right to Alignment.CenterEnd)) {
+            if (buttons.isEmpty()) continue
+            Row(Modifier.align(side).background(Color(0xE5131416),CircleShape).padding(strip.gap.dp),
+                horizontalArrangement = Arrangement.spacedBy(strip.gap.dp)) {
+                for (action in buttons) TransportButton(s, action, selected == action)
+            }
+        }
+        TransportButton(s, PLAY, selected == PLAY, Modifier.align(Alignment.Center))
     }
 }
 
 @Composable
-private fun Button(s: NativeSession, action: NativeAction, modifier: Modifier) {
-    val selected = s.command == action
-    val compact = s.live && s.chatOn
+private fun TransportButton(s: NativeSession?, action: NativeAction, selected: Boolean, modifier: Modifier = Modifier) {
     val color = if (selected) ink else foreground
-    val language = s.activeLanguage(action)
-    val name = if (action == PLAY) {
-        if (s.playing) "Пауза" else "Воспроизвести"
-    } else if (action == CHANNEL) "Открыть канал ${s.byline.author}"
-    else if (language != null) "${action.title}, ${language.description}" else action.title
+    val playing = s?.playing != false
+    val language = s?.activeLanguage(action)
+    val enabled = when (action) {
+        CAPTIONS -> language != null && !language.off
+        DIM -> s?.dim == true
+        SAVE -> s?.saved == true
+        CHAT -> s?.chatOn == true
+        else -> false
+    }
+    val name = when (action) {
+        PLAY -> if (playing) "Пауза" else "Воспроизвести"
+        CHANNEL -> "Открыть канал " + s?.byline?.author.orEmpty()
+        SAVE -> if (enabled) "Убрать из сохранённых" else action.title
+        DIM -> if (enabled) "Светлее" else "Темнее"
+        CHAT -> if (enabled) "Скрыть чат" else "Показать чат"
+        else -> if (language != null) "${action.title}, ${language.description}" else action.title
+    }
     val label = when (action) {
-        QUALITY -> if (s.height > 0) "${s.height}p" else "Авто"
-        SAVE -> if (s.saved) "Сохранено" else "Сохранить"
-        CHANNEL, EDGE -> action.title
-        SPEED -> if (s.speed != 1f) speedLabel(s.speed) else ""
-        CHAT -> action.title
-        DIM -> if (s.dim) "Светлее" else "Темнее"
+        QUALITY -> {
+            val height = s?.height ?: LocalLibrary.current.qualityCap
+            if (height > 0) "${height}p" else "Авто"
+        }
+        EDGE -> action.title
+        SPEED -> {
+            val speed = s?.speed ?: LocalLibrary.current.defaultSpeed
+            if (speed != 1f) speedLabel(speed) else ""
+        }
         else -> ""
     }
-    val diameter = if (action == PLAY) 56.dp else 44.dp
-    Box(modifier.height(diameter).widthIn(min = diameter)
-        .highlight(selected).semantics { contentDescription = name }
-        .background(if (selected) foreground else Color(0xFF25272B), CircleShape),
+    val accessible = if (s == null) Modifier else Modifier.highlight(selected).semantics { contentDescription = name }
+    Box(modifier.height(if (action == PLAY) 56.dp else 44.dp).width(playerButtonWidth(action).dp)
+        .then(accessible).background(if (selected) foreground else Color(0xFF25272B), CircleShape),
         contentAlignment = Alignment.Center) {
         when {
-            action == CAPTIONS || action == AUDIO -> {
-                Column(Modifier.width(if(s.live && s.chatOn) 75.dp else 106.dp).padding(horizontal = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    TransportText(action.title,13,color,true)
-                    val enabled = action == CAPTIONS && language != null && !language.off
-                    val state = language?.compact ?: if (action == CAPTIONS) "Выкл." else "Авто"
-                    TransportText(state,12,
-                        if (selected) ink else if (enabled) mint else muted, enabled)
-                }
-            }
-            action == DIM && compact -> Canvas(Modifier.size(19.dp)) {
-                drawCircle(color, style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx()))
-                drawArc(color, if (s.dim) 90f else -90f, 180f, true)
-            }
-            label.isNotEmpty() -> TransportText(label, if (compact) 13 else 14,
-                if(action == CHAT && s.chatOn && !selected) mint else color, true,
-                Modifier.padding(horizontal = if(compact) 8.dp else 13.dp))
-            action == DETAILS -> {
-                Canvas(Modifier.size(19.dp)) {
-                    drawCircle(color, style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx()))
-                }
-                TransportText("i",14,color,true)
-            }
-            action == COMMENTS -> Canvas(Modifier.size(19.dp)) {
-                val w = size.width
-                val h = size.height
-                val pen = 1.65.dp.toPx()
+            label.isNotEmpty() -> TransportText(label, if(action == SPEED) 12 else 14,color,true)
+            action == PLAY && !playing -> Canvas(Modifier.size(21.dp)) {
                 drawPath(Path().apply {
-                    moveTo(0f,h)
-                    lineTo(0f,0f)
-                    lineTo(w,0f)
-                    lineTo(w,.79f*h)
-                    lineTo(.23f*w,.79f*h)
-                    close()
-                },color,style = androidx.compose.ui.graphics.drawscope.Stroke(pen,join = StrokeJoin.Round))
-                drawLine(color,Offset(.21f*w,.27f*h),Offset(.79f*w,.27f*h),pen)
-                drawLine(color,Offset(.21f*w,.51f*h),Offset(.58f*w,.51f*h),pen)
-            }
-            action == SPEED -> Canvas(Modifier.size(21.dp)) {
-                drawArc(color, 145f, 250f, false, style = androidx.compose.ui.graphics.drawscope.Stroke(1.9.dp.toPx()))
-                drawLine(color, Offset(size.width * .42f,size.height * .63f),
-                    Offset(size.width * .72f,size.height * .34f),2.dp.toPx(),StrokeCap.Round)
-            }
-            else -> Canvas(Modifier.size(21.dp)) {
-                if (s.playing) {
-                    for (left in listOf(.11f,.58f)) drawRoundRect(color, Offset(size.width * left,0f),
-                        Size(size.width * .31f,size.height),CornerRadius(1.8.dp.toPx()))
-                } else drawPath(Path().apply {
                     moveTo(size.width * .18f,0f)
                     lineTo(size.width, center.y)
                     lineTo(size.width * .18f,size.height)
                     close()
                 }, color)
             }
+            else -> PlayerGlyph(action,if(enabled && !selected) mint else color,
+                Modifier.size(if(action == PLAY) 29.dp else 24.dp))
+        }
+        if (enabled) Box(Modifier.align(Alignment.BottomCenter).padding(bottom=6.dp).size(12.dp,2.dp)
+            .background(if (selected) ink else mint,CircleShape))
+    }
+}
+
+@Composable
+private fun BoxScope.MoreButtons(s: NativeSession) {
+    Column(Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).width(264.dp)
+        .background(Color(0xF8121417), RoundedCornerShape(21.dp)).padding(17.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        TransportText("Ещё",21,bold = true,modifier = Modifier.padding(start=9.dp,bottom=9.dp))
+        for ((index,action) in s.strip.overflow.withIndex()) {
+            val text = when (action) {
+                SAVE -> if (s.saved) "Убрать из сохранённых" else action.title
+                DIM -> if (s.dim) "Светлее" else "Темнее"
+                else -> action.title
+            }
+            Option(text,index == s.moreIndex)
         }
     }
 }

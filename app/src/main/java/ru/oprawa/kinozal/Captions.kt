@@ -24,14 +24,16 @@ internal fun SubtitleView.configureCaptions(size: Int) {
 }
 
 @Composable
-internal fun CaptionExample(size: Int) {
+internal fun CaptionExample(size: Int, line: String = "Сейчас начнётся самое интересное.") {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
-        factory = { context ->
-            SubtitleView(context).apply {
-                setCues(listOf(Cue.Builder().setText("Сейчас начнётся самое интересное.").build()))
+        factory = { context -> SubtitleView(context) },
+        update = {
+            it.configureCaptions(size)
+            if(it.tag != line) {
+                it.setCues(listOf(Cue.Builder().setText(line).build()))
+                it.tag = line
             }
-        },
-        update = { it.configureCaptions(size) }
+        }
     )
 }

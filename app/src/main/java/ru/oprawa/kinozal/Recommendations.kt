@@ -48,7 +48,7 @@ internal fun recommendations(
             f.channelId in subIds -> "Вы подписаны на канал «" + f.author + "»."
             f.channelId in authors -> "В ваших просмотрах или закладках есть канал «" + f.author + "»."
             f.published > 0 -> "Недавняя публикация канала «" + f.author + "»."
-            else -> "Из начальной подборки Кинозала."
+            else -> "Из начальной подборки OprawaTube."
         }
         out.add(Suggestion(f,why))
     }

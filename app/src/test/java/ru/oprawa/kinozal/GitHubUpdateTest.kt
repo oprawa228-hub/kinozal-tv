@@ -51,6 +51,15 @@ class GitHubUpdateTest {
         }
     }
 
+    @Test fun acceptsOnlyTheBrandedOrLegacyNameAtTheSameRepositoryAndVersion() {
+        val renamed = url.replace("KinozalTV-","OprawaTube-")
+        assertEquals(renamed,GitHubUpdate.parse(json.replace(url,renamed)).url)
+        assertEquals(url,GitHubUpdate.parse(json).url)
+        for(bad in listOf("oprawatube","OprawaTube/..","OprawaTube.apk","Kinozal","OprawaTube2")) {
+            assertThrows(UpdateRejected::class.java) { GitHubUpdate.parse(json.replace("KinozalTV-",bad+"-")) }
+        }
+    }
+
     @Test fun onlyExactVersionedPreviewAssetOfThisRepoIsAccepted() {
         for (bad in listOf(url.replace("https", "http"), url.replace("github.com", "github.com.evil.example"),
             url.replace("kinozal-tv", "foreign"), url.replace("github.com", "other@github.com"),

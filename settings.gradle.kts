@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "KinozalTV"
+rootProject.name = "OprawaTube"
 include(":app")

@@ -36,7 +36,7 @@ private suspend fun get(url: String, access: ProviderAccess = ProviderAccess(), 
         request.connectTimeout = 3200
         request.readTimeout = 4000
         request.useCaches = false
-        request.setRequestProperty("User-Agent", "KinozalTV/0.3 (https://github.com/oprawa228-hub; Android TV app)")
+        request.setRequestProperty("User-Agent", "OprawaTube/0.4 (https://github.com/oprawa228-hub; Android TV app)")
         val begin = System.nanoTime()
         val status = request.responseCode
         if (wiki && (status == 429 || status == 503)) {

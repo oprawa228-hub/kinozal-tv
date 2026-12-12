@@ -6,14 +6,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
-
-internal const val ChatPaneFraction = .37f
 
 private enum class LiveCommand { TOGGLE, RETRY, DETAILS, GUIDE }
 
@@ -68,7 +68,8 @@ internal class ChatPanelState(private val library: Library) {
         command = LiveCommand.TOGGLE
     }
 
-    fun handle(key: Remote, details: () -> Unit, guide: () -> Unit) {
+    fun handle(input: Remote, details: () -> Unit, guide: () -> Unit) {
+        val key = chatDirection(input, library.chatLeft)
         if (reading) {
             when (key) {
                 Remote.BACK, Remote.LEFT -> showControls()
@@ -142,9 +143,9 @@ internal fun ChatSubscription(chat: ChatPanelState, video: String, token: String
 
 @Composable
 internal fun ChatSide(chat: ChatPanelState, library: Library) {
-    val font = listOf(14,16,19)[library.chatSize.coerceIn(0,2)]
-    Column(Modifier.fillMaxWidth(ChatPaneFraction).fillMaxHeight().background(Base).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val font = chatTextSize(library.chatSize)
+    Column(Modifier.chatPane(library.chatWidth),
+        verticalArrangement = Arrangement.spacedBy(chatGap)) {
         if (chat.commands) chat.Buttons()
         if (!chat.enabled) return@Column
         val error = chat.problem
@@ -175,7 +176,7 @@ internal fun ChatSide(chat: ChatPanelState, library: Library) {
             val recent = chat.rows.asReversed().take(12)
             key(recent.firstOrNull()?.id) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true, userScrollEnabled = false,
-                    verticalArrangement = Arrangement.spacedBy(8.dp,Alignment.Bottom)) {
+                    verticalArrangement = Arrangement.spacedBy(chatGap,Alignment.Bottom)) {
                     items(recent,key = { it.id }) { row ->
                         ChatBubble(row,font,library.chatAvatars,false)
                     }
@@ -185,18 +186,20 @@ internal fun ChatSide(chat: ChatPanelState, library: Library) {
     }
 }
 
-@Composable
-internal fun ChatBubblePreview(fontSizeIndex: Int, avatars: Boolean) {
-    ChatBubble(LiveMessage("preview","Кинозал","","Так выглядит сообщение в чате"),
-        listOf(14,16,19)[fontSizeIndex.coerceIn(0,2)],avatars,true)
-}
+private val avatarColors = listOf(Color(0xff9f5040), Color(0xff30667d), Color(0xff70578e),
+    Color(0xff357362), Color(0xff805a36))
 
 @Composable
-private fun ChatBubble(row: LiveMessage, font: Int, avatars: Boolean, full: Boolean) {
+internal fun ChatBubble(row: LiveMessage, font: Int, avatars: Boolean, full: Boolean) {
     Row(Modifier.fillMaxWidth().background(Panel,Corner).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (avatars && row.author.isNotBlank()) {
-            Avatar(Film(row.id,row.author,row.author,thumb=row.avatar,kind=Kind.CHANNEL),29)
+            if (row.avatar.isBlank()) {
+                val color = avatarColors[row.author.hashCode().ushr(1) % avatarColors.size]
+                Box(Modifier.size(29.dp).background(color,CircleShape), contentAlignment = Alignment.Center) {
+                    Label(String(Character.toChars(row.author.codePointAt(0))).uppercase(),14,bold = true)
+                }
+            } else Avatar(Film(row.id,row.author,row.author,thumb=row.avatar,kind=Kind.CHANNEL),29)
         }
         Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (row.author.isNotBlank()) Label(row.author,font-2,Muted,true,lines=if (full) 2 else 1)

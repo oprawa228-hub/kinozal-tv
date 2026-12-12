@@ -113,7 +113,7 @@ internal suspend fun chapterSheet(
                 request.useCaches = false
                 request.connectTimeout = 3500
                 request.readTimeout = 4000
-                request.setRequestProperty("User-Agent","KinozalTV/0.4")
+                request.setRequestProperty("User-Agent","OprawaTube/0.4")
                 if (request.responseCode != 200 || request.contentLengthLong > maxBytes) return@runInterruptible null
                 request.inputStream.use { input ->
                     val output = java.io.ByteArrayOutputStream()
