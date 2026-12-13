@@ -159,6 +159,51 @@ class AccountSubscriptionsTest {
         assertEquals(AccountPage(emptyList()),load(AccountFeed.SUBSCRIPTIONS) { _,_,_ -> grid() })
     }
 
+    @Test fun firstSubscriptionInvitationCoversBothPanesWhenNoDirectoryExists() = runBlocking {
+        val tabs = SubscriptionTabs()
+        for(kind in listOf("feedNudgeRenderer","genericPromoRenderer")) {
+            val invitation = grid(box(kind,box("title",box("simpleText","Подпишитесь на каналы"))))
+            for(feed in listOf(AccountFeed.CHANNELS,AccountFeed.SUBSCRIPTIONS)) {
+                val page = subscriptionPage(feed,null,tabs) { _,query,web ->
+                    if(!web && query.optString("browseId")=="FEsubscriptions") invitation
+                    else throw IOException()
+                }
+                assertEquals(SyncResult.EMPTY,page.syncResult())
+            }
+        }
+        assertEquals("Пока нет подписок",emptyShelfText("subs/all"))
+        assertEquals("Пока нет новых видео",emptyShelfText("subs/all",true))
+        assertNotEquals("Пока нет подписок",emptyShelfText("subs/channel"))
+    }
+
+    @Test fun subscriptionInviteNeverDisplacesRealVideosOrChannels() = runBlocking {
+        val tabs = SubscriptionTabs()
+        val invitation = grid(box("feedNudgeRenderer",box("title","Подпишитесь на каналы")))
+        val channels = subscriptionPage(AccountFeed.CHANNELS,null,tabs) { _,query,_ ->
+            if(query.optString("browseId")=="FEsubscriptions") invitation else grid(channel(nasa))
+        }
+        assertEquals(nasa.channelId,channels.items.single().id)
+        val videos = subscriptionPage(AccountFeed.SUBSCRIPTIONS,null,tabs) { _,_,web ->
+            if(web) grid(video(nasa)) else invitation
+        }
+        assertEquals(nasa.id,videos.items.single().id)
+    }
+
+    @Test fun blankVideoGridOrUnrelatedPromoDoesNotExcuseDirectoryFailure() {
+        val responses = listOf(grid(),grid(box("genericPromoRenderer",box("title","YouTube Premium"))),
+            grid(box("feedNudgeRenderer",box("title","Ошибка подключения"))),
+            grid(box("feedNudgeRenderer",box("title","Неизвестный ответ"))),JSONObject())
+        for(response in responses) assertThrows(IOException::class.java) {
+            runBlocking {
+                subscriptionPage(AccountFeed.CHANNELS,null,SubscriptionTabs()) { _,query,web ->
+                    if(!web && query.optString("browseId")=="FEsubscriptions") response
+                    else throw IOException()
+                }
+            }
+        }
+        assertNotEquals(emptyShelfText("subs/all"),personalFeedError(IOException()))
+    }
+
     @Test fun expandedGuideUsesReadableTitleAndOnlyTrustedAvatar() {
         fun entry(film: Film, label: JSONObject, image: String) = guideEntry(film).also {
             it.getJSONObject("guideEntryRenderer").put("formattedTitle",label)

@@ -151,9 +151,9 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Label("Что нового",25,bold=true)
             listOf(
+                "Preview 17" to "Следующий Short загружается заранее. Пустые подписки и история получили свои подсказки.",
                 "Preview 16" to "Масюся и Моисей показывают настройки. Движение можно отключить в разделе «Главная и меню».",
-                "Preview 15" to "Имя канала сохраняется при сбое списка аккаунтов. Плеер ждёт поток, если эфир уже начался.",
-                "Preview 14" to "Переход от эфира к записи. Повторная проверка обновления после возврата из Android."
+                "Preview 15" to "Имя канала сохраняется при сбое списка аккаунтов. Плеер ждёт поток, если эфир уже начался."
             ).forEach { (version,note) ->
                 Spacer(Modifier.height(4.dp))
                 Label(version,16,SettingsMint,true)

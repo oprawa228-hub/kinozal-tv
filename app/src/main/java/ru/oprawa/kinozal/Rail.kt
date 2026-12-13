@@ -123,7 +123,10 @@ fun ListPane(h: HomeState) {
                 if(!h.connected) item("Войти в YouTube",h.loginRow)
                 if(owners.isNotEmpty() || h.connected) item(if(h.partialChannels) "Из новых видео" else "Все каналы",h.channel=="",end=if(h.connected && owners.isEmpty()) "" else owners.size.toString())
                 if(h.connected && owners.isEmpty() && h.channelsLoading) Label("Загрузка каналов…",14,Muted,modifier=Modifier.padding(10.dp))
-                if(h.connected && h.channelsFailed && !h.channelsLoading && owners.isEmpty()) Label("Каналы не загрузились. ОК — повторить.",14,Muted,lines=3,modifier=Modifier.padding(10.dp))
+                // The blank grid owns the error and retry control. Only show a
+                // separate directory error if there are videos on the right.
+                if(h.connected && h.channelsFailed && !h.channelsLoading && owners.isEmpty() && h.grid().isNotEmpty())
+                    Label("Каналы не загрузились. ОК — повторить.",14,Muted,lines=3,modifier=Modifier.padding(10.dp))
                 if(h.hasMore) item("Ещё видео",h.channel==MORE_ROW,end="${h.loadedOwners}/${owners.size}")
                 val count = if(h.connected) 7 else if(h.hasMore) 4 else 5
                 val at = if(h.channel=="+") owners.size else h.listIndex

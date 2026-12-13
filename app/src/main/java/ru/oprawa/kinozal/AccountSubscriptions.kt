@@ -180,7 +180,12 @@ private suspend fun loadSubscriptions(
         val result = tabs?.initial { send("browse",query,false) } ?: send("browse",query,false)
         val entries = if(tabs != null && ticket != null) tabs.directory(result,ticket)
             else extractSubscriptionChannels(result)
-        return if(entries.isNotEmpty()) AccountPage(entries) else null
+        if(entries.isNotEmpty()) return AccountPage(entries)
+        // A new channel may have no FEchannels or web guide at all. Reuse the
+        // signed TV response, but still let any real directory take precedence.
+        if(accountBrowse(AccountFeed.SUBSCRIPTIONS) { result }.subscriptionInvite)
+            empty = AccountPage(emptyList())
+        return null
     }
     if(feed == AccountFeed.CHANNELS && tabs != null) {
         try { menu()?.let { return it } }

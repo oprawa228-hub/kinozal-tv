@@ -15,13 +15,24 @@ internal fun personalShelf(key: String) = when(key) {
     else -> null
 }
 
-private fun problem(e: Exception): String = when {
-    e is AccountSignInRequired -> "YouTube не открыл этот раздел. Попробуйте ещё раз."
+internal fun emptyShelfText(group: String, hasSubscriptions: Boolean = false): String = when(group) {
+    "HOME" -> "Пока нет рекомендаций"
+    "subs/all" -> if(hasSubscriptions) "Пока нет новых видео" else "Пока нет подписок"
+    "history" -> "История просмотров пока пуста"
+    "later" -> "В списке «Смотреть позже» пока нет видео"
+    "liked" -> "Здесь появятся видео, которые вам понравились"
+    "playlists" -> "Пока нет плейлистов"
+    "saved" -> "Пока нет сохранённых видео"
+    else -> "Здесь пока нет видео"
+}
+
+internal fun personalFeedError(e: Exception): String = when {
+    e is AccountSignInRequired -> "YouTube запросил вход. Проверьте аккаунт в настройках."
     e is LoginFailure && e.issue == LoginIssue.REVOKED ->
         "YouTube требует повторного входа. Отключите аккаунт и войдите снова."
     e is LoginFailure && e.issue == LoginIssue.STORAGE ->
         "Не удалось открыть ключ входа. Отключите аккаунт и войдите снова."
-    e is AccountFeedNudge -> "В этом разделе YouTube пока нет доступной ленты."
+    e is AccountFeedNudge -> "YouTube не вернул список. Попробуйте ещё раз."
     else -> "Не удалось загрузить раздел YouTube"
 }
 
@@ -235,7 +246,8 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             ensureActive()
             if(stillSelected()) {
                 h.failure = true
-                h.accountError = problem(e)
+                h.accountError = if(section == AccountFeed.HOME && e is AccountFeedNudge)
+                    emptyShelfText(group) else personalFeedError(e)
                 if(h.grid().isNotEmpty()) h.message = h.accountError
             }
         } finally { if(isActive && stillSelected()) h.busy = false }

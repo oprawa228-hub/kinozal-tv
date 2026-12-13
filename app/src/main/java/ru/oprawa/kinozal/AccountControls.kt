@@ -50,10 +50,22 @@ internal suspend fun confirmAction(
     val fresh = read(item)?.takeIf { it.target == item.id && it.action == expected } ?: return false
     currentCoroutineContext().ensureActive()
     send(fresh)
-    currentCoroutineContext().ensureActive()
-    val after = read(item)
-    currentCoroutineContext().ensureActive()
-    return after?.target == item.id && after.action == expected.reverse
+    // The channel header can lag behind a successful subscription change.
+    // Only poll a missing or stale header. A different target is never valid.
+    // The TV service can still return the old header after two seconds.
+    // Space out the same three reads within the caller's 20 s timeout.
+    val waits = if(type == Kind.CHANNEL) longArrayOf(0,1500,4800) else longArrayOf(0)
+    for(wait in waits) {
+        if(wait > 0) delay(wait)
+        currentCoroutineContext().ensureActive()
+        val after = read(item)
+        currentCoroutineContext().ensureActive()
+        if(after == null) continue
+        if(after.target != item.id) return false
+        if(after.action == expected.reverse) return true
+        if(after.action != expected) return false
+    }
+    return false
 }
 
 @Composable
@@ -125,13 +137,15 @@ internal fun ConfirmYouTubeAction(
                         close(false)
                         return@launch
                     }
-                    if(changed && item.kind == Kind.CHANNEL) {
+                    if(item.kind == Kind.CHANNEL) {
+                        // Even an unconfirmed change may be visible on a fresh
+                        // subscriptions page before the button catches up.
                         val stale = h.fetched.keys.filter { it == "channels" || it.startsWith("subs/") }
                         for(key in stale) {
                             h.fetched.remove(key)
                             h.continuations.remove(key)
                         }
-                        if(h.channel == item.id && action == AccountAction.UNSUBSCRIBE) h.channel = ""
+                        if(changed && h.channel == item.id && action == AccountAction.UNSUBSCRIBE) h.channel = ""
                     } else if (changed) {
                         val shelf = if(action.later) "later" else "liked"
                         h.continuations.remove(shelf)
@@ -139,7 +153,7 @@ internal fun ConfirmYouTubeAction(
                     }
                     if (changed) {
                         // confirmAction has already read back this exact control.
-                        // Keep focus on the same button without a third read.
+                        // Keep focus on the same button without another read.
                         onConfirmed(action.reverse)
                         h.retry++
                     }

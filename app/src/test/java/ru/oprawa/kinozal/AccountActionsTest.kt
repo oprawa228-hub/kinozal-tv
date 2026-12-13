@@ -114,6 +114,47 @@ class AccountActionsTest {
         assertEquals(3,sends)
     }
 
+    @Test fun delayedChannelHeaderIsReadAgainWithoutRepeatingTheWrite() = runBlocking {
+        val owner = checkNotNull(nasa.channel())
+        val add = AccountButton(SUBSCRIBE,owner.id,JSONObject())
+        val remove = AccountButton(UNSUBSCRIBE,owner.id,JSONObject())
+        val replies = listOf(add,add,null,remove)
+        var reads = 0
+        var writes = 0
+        assertTrue(confirmAction(owner,SUBSCRIBE,{ replies[reads++] }) {
+            assertSame(add,it)
+            writes++
+        })
+        assertEquals(4,reads)
+        assertEquals(1,writes)
+    }
+
+    @Test fun staleUnsubscribeStopsAfterThreeChecksAndWrongTargetStopsImmediately() = runBlocking {
+        val owner = checkNotNull(nasa.channel())
+        val remove = AccountButton(UNSUBSCRIBE,owner.id,JSONObject())
+        for(reply in listOf(remove, AccountButton(SUBSCRIBE,google.channelId,JSONObject()))) {
+            var reads = 0
+            var writes = 0
+            assertFalse(confirmAction(owner,UNSUBSCRIBE,{ if(++reads == 1) remove else reply }) { writes++ })
+            assertEquals(if(reply === remove) 4 else 2,reads)
+            assertEquals(1,writes)
+        }
+    }
+
+    @Test fun leavingWhileWaitingForChannelRefreshCancelsTheNextRead() = runBlocking {
+        val owner = checkNotNull(nasa.channel())
+        val add = AccountButton(SUBSCRIBE,owner.id,JSONObject())
+        var reads = 0
+        var writes = 0
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            confirmAction(owner,SUBSCRIBE,{ reads++; add }) { writes++ }
+        }
+        assertTrue(pending.isActive)
+        pending.cancelAndJoin()
+        assertEquals(2,reads)
+        assertEquals(1,writes)
+    }
+
     @Test fun ratingComesFromTheFirstTvResponseAndNeverSurvivesAChannelSwitch() = runBlocking {
         var version = 1L
         var calls = 0

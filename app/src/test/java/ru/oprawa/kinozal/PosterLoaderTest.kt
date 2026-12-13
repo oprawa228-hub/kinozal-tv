@@ -2,6 +2,9 @@ package ru.oprawa.kinozal
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -26,12 +29,61 @@ class PosterLoaderTest {
     @Test fun preservesRealAvatarsAndDoesNotUseForeignHosts() {
         val avatar = "https://yt3.ggpht.com/image"
         val owner = Film("UCLA_DiR1FfKNvjuUpBHmylQ", "NASA", "NASA", kind = Kind.CHANNEL, thumb = avatar)
-        assertEquals(PosterRequest(avatar), posterRequest(owner))
+        assertEquals(PosterRequest(avatar, avatar = true), posterRequest(owner))
         for (invalid in listOf("https://i.ytimg.com.example.org/test", "http://i.ytimg.com/thumb",
             "https://user@yt3.ggpht.com/image", "https://i.ytimg.com:81/image", "file:///data/example")) {
             assertNull(posterRequest(owner.copy(thumb = invalid)))
         }
         assertNull(posterRequest(movie.copy(id = "../other", thumb = "")))
+    }
+
+    @Test fun smallPortraitAndBannerDoNotReplaceEachOtherEvenIfTheUrlIsIdentical() {
+        val url = "https://yt3.ggpht.com/image"
+        val channel = Film("UCLA_DiR1FfKNvjuUpBHmylQ", "NASA", "NASA", kind = Kind.CHANNEL, thumb = url)
+        val portrait = posterRequest(channel)!!
+        val banner = posterRequest(channel, large = true)!!
+        assertEquals(url, portrait.primary)
+        assertEquals(url, banner.primary)
+        assertNotEquals(portrait.cacheKey, banner.cacheKey)
+        assertTrue(portrait.avatar)
+        assertFalse(banner.avatar)
+        assertEquals(posterRequest(movie), posterRequest(movie, large = true))
+    }
+
+    @Test fun highDensityDoesNotPromoteSmallAvatarsToFullResolution() {
+        for (large in listOf(false, true)) {
+            assertEquals(1, posterSample(90, 90, false, large, avatar = true))
+            assertEquals(1, posterSample(511, 511, false, large, avatar = true))
+            assertEquals(2, posterSample(512, 512, false, large, avatar = true))
+            assertEquals(2, posterSample(800, 800, false, large, avatar = true))
+            assertEquals(4, posterSample(1024, 1024, false, large, avatar = true))
+        }
+        assertEquals(1, posterSample(1024, 1024, false, true))
+        assertEquals(1, posterSample(1920, 480, false, true))
+    }
+
+    @Test fun slowPrefetchBlocksOnlyItsOwnKeyAndCancelledWaitersLeaveNoLocks() = runBlocking {
+        val locks = PosterLocks()
+        val first = path + "Aa.jpg"
+        val second = path + "BB.jpg"
+        assertEquals(first.hashCode(), second.hashCode())
+        val release = CompletableDeferred<Unit>()
+        val loading = launch(start = CoroutineStart.UNDISPATCHED) {
+            locks.withKey(first) { release.await() }
+        }
+        val cancelled = launch(start = CoroutineStart.UNDISPATCHED) {
+            locks.withKey(first) { fail("Duplicate fetch while prefetch is active") }
+        }
+        cancelled.cancelAndJoin()
+        val duplicate = launch(start = CoroutineStart.UNDISPATCHED) { locks.withKey(first) { Unit } }
+        val visible = launch(start = CoroutineStart.UNDISPATCHED) { locks.withKey(second) { Unit } }
+        assertTrue(visible.isCompleted)
+        assertFalse(duplicate.isCompleted)
+        assertEquals(1, locks.size)
+        release.complete(Unit)
+        loading.join()
+        duplicate.join()
+        assertEquals(0, locks.size)
     }
 
     @Test fun tinyYouTubeTilesAreRejectedButAvatarsAndVerticalShortsRemainValid() {

@@ -286,6 +286,42 @@ class AccountBrowseTest {
         assertThrows(IOException::class.java) { read(AccountFeed.SUBSCRIPTIONS,tv(other)) }
     }
 
+    @Test fun libraryInvitationsAreEmptyShelvesWithIndividualLabels() {
+        val sections = mapOf("history" to "История просмотров", "later" to "Смотреть позже",
+            "liked" to "Понравившиеся", "playlists" to "Плейлисты")
+        for((group,title) in sections) {
+            val invitation = tv(box("genericPromoRenderer",box("title",text(title))))
+            val page = read(checkNotNull(personalShelf(group)),invitation)
+            assertEquals(SyncResult.EMPTY,page.syncResult())
+        }
+        assertEquals(sections.size,sections.keys.map { emptyShelfText(it) }.distinct().size)
+    }
+
+    @Test fun unnamedEmptyPlaylistPromptIsScopedToTheTwoVideoLists() {
+        fun prompt(message: String) = tv(box("genericPromoRenderer",box("bodyText",text(message))))
+        for(feed in listOf(AccountFeed.LATER, AccountFeed.LIKED)) {
+            for(message in listOf("В плейлисте нет видео", "There are no videos in this playlist"))
+                assertEquals(SyncResult.EMPTY,read(feed,prompt(message)).syncResult())
+            assertThrows(AccountFeedNudge::class.java) {
+                read(feed,prompt("Плейлист недоступен. Нет видео"))
+            }
+        }
+        assertThrows(AccountFeedNudge::class.java) {
+            read(AccountFeed.SUBSCRIPTIONS,prompt("В плейлисте нет видео"))
+        }
+    }
+
+    @Test fun signInOrErrorOnAPersonalShelfMustNotBeDisplayedAsEmpty() {
+        val action = box("buttonViewModel",box("onTap",box("innertubeCommand",box("signInEndpoint",JSONObject()))))
+        val login = box("title",text("Подпишитесь на каналы")).put("buttons",JSONArray().put(action))
+        val invite = tv(box("feedNudgeRenderer",box("title",text("Подпишитесь на каналы"))))
+        for(feed in listOf(AccountFeed.SUBSCRIPTIONS,AccountFeed.CHANNELS,AccountFeed.HISTORY)) {
+            assertThrows(AccountSignInRequired::class.java) { read(feed,tv(box("feedNudgeRenderer",login))) }
+            assertThrows(IOException::class.java) { read(feed,invite.put("error",box("code",503))) }
+        }
+        assertTrue(personalFeedError(AccountSignInRequired()).contains("вход"))
+    }
+
     @Test fun genericTvPromoRequiresLoginAndNeverBecomesSubscriptions() {
         val button = box("buttonRenderer",box("navigationEndpoint",box("signInEndpoint",JSONObject())))
         val root = tv(box("genericPromoRenderer",box("actionButton",button)))

@@ -106,17 +106,19 @@ internal val coverGradient = Brush.linearGradient(
 fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, backdrop: Brush = coverGradient) {
     val context = LocalContext.current.applicationContext
     val local = BuildConfig.DEBUG && !film.youtube && film.stream.isEmpty()
-    val request = remember(film.id, film.kind, film.youtube, film.thumb, film.short, local) {
-        if (local) PosterRequest("iceland") else posterRequest(film)
+    val request = remember(film.id, film.kind, film.youtube, film.thumb, film.short, local, large) {
+        if (local) PosterRequest("iceland") else posterRequest(film, large)
     }
-    val fullSize = large || LocalDensity.current.density > 2f
-    val image by key(request, fullSize) {
-        produceState<Bitmap?>(request?.let(PosterStore::cached)) {
-            if (request == null) return@produceState
+    val fullSize = large || (request?.avatar != true && LocalDensity.current.density > 2f)
+    val image = if (request == null) null else key(request, fullSize) {
+        // A prefetched card can enter the viewport without starting a coroutine.
+        // On a miss keep the producer alive while a better cover replaces its fallback.
+        val hit = remember { PosterStore.cached(request, fullSize) }
+        hit ?: produceState<Bitmap?>(if (fullSize) PosterStore.cached(request) else null) {
             val debugFrame: (() -> Bitmap?)? = if (local) ({ debugPoster(context) }) else null
             val bitmap = PosterStore.load(request, fullSize, debugFrame) { value = it }
             if (bitmap != null) value = bitmap
-        }
+        }.value
     }
     Box(modifier.background(backdrop),contentAlignment=Alignment.Center) {
         val content = image

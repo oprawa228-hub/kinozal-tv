@@ -14,8 +14,12 @@ internal fun streamingBuffer(mode: Int): StreamingBuffer? = when(mode) {
 }
 
 internal fun configureVideoBuffer(builder: ExoPlayer.Builder, mode: Int) {
-    val plan = streamingBuffer(mode) ?: return
-    builder.setLoadControl(DefaultLoadControl.Builder()
+    streamingLoadControl(mode)?.let { builder.setLoadControl(it) }
+}
+
+internal fun streamingLoadControl(mode: Int): DefaultLoadControl? {
+    val plan = streamingBuffer(mode) ?: return null
+    return DefaultLoadControl.Builder()
         .setBufferDurationsMsForStreaming(plan.window,plan.window,plan.start,plan.restart)
-        .build())
+        .build()
 }

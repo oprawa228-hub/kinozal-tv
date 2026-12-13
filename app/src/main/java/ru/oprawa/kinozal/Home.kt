@@ -227,7 +227,7 @@ private fun Hero(h:HomeState, narrow:Boolean) {
     if (!h.hasHero) {
         Column(Modifier.fillMaxSize().padding(40.dp), verticalArrangement = Arrangement.Center) {
             if(h.connected) {
-                Label(if(h.busy) "Получаем рекомендации…" else h.accountError.ifEmpty { "YouTube не вернул рекомендации" },22,bold=true,lines=2)
+                Label(if(h.busy) "Получаем рекомендации…" else h.accountError.ifEmpty { emptyShelfText("HOME") },22,bold=true,lines=2)
                 if(!h.busy) {
                     Spacer(Modifier.height(18.dp))
                     Chip("Повторить", !narrow)
@@ -361,12 +361,11 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
             val text = when {
                 h.busy -> "Получаем видео…"
                 h.connected && h.accountError.isNotEmpty() -> h.accountError
-                h.connected && !h.failure -> "В этом разделе YouTube пока нет видео"
                 h.failure || h.page == Page.SHORTS && h.feedFailed -> "Не удалось загрузить видео"
                 h.page == Page.SUBS && h.loginRow -> "Войдите на телефоне, чтобы открыть подписки YouTube."
                 h.page == Page.SUBS && h.channel == "+" -> "Найдите канал по названию или ссылке."
                 h.page == Page.SHORTS -> if(h.online.isEmpty()) "Загружаем Shorts…" else "В подборке пока нет Shorts"
-                else -> "Здесь пока нет видео"
+                else -> emptyShelfText(h.group, h.page == Page.SUBS && h.subscriptions.isNotEmpty())
             }
             Spacer(Modifier.height(40.dp))
             Label(text,18,Muted,lines=3)

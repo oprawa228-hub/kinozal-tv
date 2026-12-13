@@ -12,7 +12,12 @@ internal enum class AccountFeed {
     HOME, SUBSCRIPTIONS, CHANNELS, HISTORY, LATER, LIKED, PLAYLISTS, SHORTS
 }
 
-internal data class AccountPage(val items: List<Film>, val next: String? = null) {
+internal data class AccountPage(
+    val items: List<Film>, val next: String? = null,
+    // On FEsubscriptions a prompt to subscribe also describes the missing side menu.
+    // An ordinary empty video grid alone says nothing about subscribed channels.
+    val subscriptionInvite: Boolean = false
+) {
     override fun toString() = "AccountPage(count=${items.size}, hasNext=${next != null})"
 }
 
@@ -488,14 +493,46 @@ private fun JSONObject.requiresSignIn(depth: Int = 0): Boolean {
     if (depth >= 6) return false
     if (has("signInEndpoint") || has("signInCommand") || has("signInDialogRenderer") ||
         has("signInPromptRenderer") || has("signInPromoRenderer")) return true
-    return listOf("button","buttonRenderer","actionButton","primaryButton","command","navigationEndpoint",
-        "onTap","innertubeCommand","serviceEndpoint").any { part(it)?.requiresSignIn(depth + 1) == true }
+    return listOf("button","buttonRenderer","buttonViewModel","actionButton","primaryButton","command",
+        "navigationEndpoint","onTap","innertubeCommand","serviceEndpoint").any {
+        part(it)?.requiresSignIn(depth + 1) == true
+    } || children("buttons").take(8).any { it.requiresSignIn(depth + 1) }
+}
+
+// A generic promo can also be an upsell or a service notice. Only use it as
+// evidence of an empty personal shelf when the text addresses that shelf.
+private fun JSONObject.emptyPrompt(key: String, feed: AccountFeed?): Boolean {
+    val text = listOf("title","headline","subtitle","description","bodyText","text","message",
+        "promoTitle","promoDescription","body","subtext")
+        .joinToString(" ") { label(it) }.lowercase().trim()
+    if (text.isBlank() || has("error") || string("type") == "ERROR" ||
+        listOf("ошиб","не удалось","повторите","недоступ","войдите","error","try again","unavailable","went wrong","sign in")
+            .any { it in text }) return false
+    if (feed == AccountFeed.SUBSCRIPTIONS || feed == AccountFeed.CHANNELS)
+        return listOf("подпиш","подписывай","нет подписок","не подписаны","подписаться","subscribe to",
+            "no subscriptions","not subscribed","haven't subscribed","haven’t subscribed").any { it in text }
+    // Both VLWL and VLLL can return the same unnamed, body-only playlist prompt.
+    // Use the requested shelf, never the prompt, to choose which label to display.
+    if (feed == AccountFeed.LATER || feed == AccountFeed.LIKED) {
+        if ("плейлист" in text && ("нет видео" in text || "нет ни одного видео" in text ||
+                "видео нет" in text || "плейлист пуст" in text)) return true
+        if ("playlist" in text && ("no videos" in text || "playlist is empty" in text)) return true
+    }
+    if (key == "feedNudgeRenderer") return true
+    return when(feed) {
+        AccountFeed.HISTORY -> listOf("истори","просмотр","watch history","videos you watch")
+        AccountFeed.LATER -> listOf("смотреть позже","watch later","сохрани","save video")
+        AccountFeed.LIKED -> listOf("понрав","нравится","liked videos","videos you like")
+        AccountFeed.PLAYLISTS -> listOf("плейлист","playlist")
+        else -> return false
+    }.any { it in text }
 }
 
 private class AccountReader(private val feed: AccountFeed?, private val context: CoroutineContext) {
     private val found = linkedMapOf<String,Film>()
     private var known = false
     private var nudge = false
+    private var emptyPrompt = false
     private var queueOnly = false
     private val singleRow = feed == null || feed == AccountFeed.HISTORY || feed == AccountFeed.SUBSCRIPTIONS ||
         feed == AccountFeed.LATER || feed == AccountFeed.LIKED || feed == AccountFeed.PLAYLISTS ||
@@ -526,7 +563,15 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
         // A single standalone TV row has its own cursor. Multiple shelves have unrelated cursors.
         val lastRowCursor = feed == AccountFeed.SUBSCRIPTIONS && carouselCursors == 1
         if (singleRow && !queueOnly && cursor == null && (carouselCount == 1 || lastRowCursor)) cursor = carouselNext
-        if (found.isEmpty() && nudge && cursor == null) throw AccountFeedNudge()
+        if (found.isEmpty() && cursor == null) {
+            if (previous == null && emptyPrompt) when(feed) {
+                AccountFeed.SUBSCRIPTIONS -> return AccountPage(emptyList(), subscriptionInvite = true)
+                AccountFeed.CHANNELS, AccountFeed.HISTORY, AccountFeed.LATER,
+                AccountFeed.LIKED, AccountFeed.PLAYLISTS -> return AccountPage(emptyList())
+                else -> Unit
+            }
+            if (nudge) throw AccountFeedNudge()
+        }
         if (!known && cursor == null) throw IOException("Не удалось распознать раздел YouTube")
         return AccountPage(found.values.toList(), cursor?.takeUnless { it == previous })
     }
@@ -602,7 +647,9 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                 "signInPromptRenderer" -> throw AccountSignInRequired()
                 "messageRenderer", "backgroundPromoRenderer", "genericPromoRenderer", "tvMessageRenderer", "feedNudgeRenderer" -> {
                     if (node.requiresSignIn()) throw AccountSignInRequired()
-                    if (key == "feedNudgeRenderer" || key == "genericPromoRenderer") nudge = true else known = true
+                    if (node.emptyPrompt(key,feed)) emptyPrompt = true
+                    if (key == "feedNudgeRenderer" || key == "genericPromoRenderer") nudge = true
+                    else if (feed == null || feed == AccountFeed.HOME || feed == AccountFeed.SHORTS) known = true
                 }
                 "twoColumnRenderer" -> {
                     // TV playlists put the decorative summary on the left and the actual queue on the right.

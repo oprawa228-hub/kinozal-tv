@@ -38,7 +38,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         nextShort: Film? = null, switchTime: Long = 0L, guide: () -> Unit) {
     val context = LocalContext.current
     val session = remember(film, library, tube) {
-        NativeSession(context, film, library, tube, refreshLive != null, openChannel != null, preview, switchTime)
+        val buffer = if (film.short && tube != null && !preview) warm?.claim(tube,library) else null
+        NativeSession(context, film, library, tube, refreshLive != null, openChannel != null, preview, switchTime, buffer)
     }
     val reportHistory = remember(session, library.revision,preview) {
         !preview && canReportWatch(film, tube?.film?.id, library.signedIn, library.signedIn && library.flag("youtubeHistory",false))
@@ -104,12 +105,16 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         }
     }
     if (film.short && warm != null && !preview) {
-        val run = library.shortAhead && visible && session.firstFrame && session.playing &&
+        // STATE_ENDED clears playing in the same frame as the automatic hand-off.
+        val keep = library.shortAhead && visible && session.firstFrame && (session.playing || session.ended) &&
             !session.settingsOpen && session.error == null
-        LaunchedEffect(session,nextShort?.id,run) {
-            if(!run || nextShort == null) { warm.clear(); return@LaunchedEffect }
-            delay(430)
-            if(!session.disposed) warm.prepareNext(nextShort,library)
+        LaunchedEffect(session,nextShort?.id,keep) {
+            if(!keep || nextShort == null) { warm.clear(); return@LaunchedEffect }
+            delay(240)
+            if(!session.disposed && !session.ended) warm.prepareNext(nextShort,library,context) {
+                !session.disposed && session.player.isPlaying && canBufferShort(
+                    session.player.totalBufferedDuration,session.player.duration - session.player.currentPosition)
+            }
         }
     }
     if (film.short && !preview && !session.settingsOpen && session.panel == NativePanel.HIDDEN && session.error == null) {
@@ -285,7 +290,7 @@ internal enum class NativePanel { HIDDEN, BAR, SEEK, CHOICES, INFO, CHAPTERS, DI
 internal class NativeSession(context: Context, val film: Film, private val library: Library,
     tube: TubePlayback? = null, private val canRefreshLive: Boolean = false,
     private val canOpenChannel: Boolean = false, private var previewOnly: Boolean = false,
-    private val switchTime: Long = 0L) : Player.Listener, PlayerInput {
+    private val switchTime: Long = 0L, private val buffer: ShortBuffer? = null) : Player.Listener, PlayerInput {
     // A late pause or release after sign-out must never write an account video to the guest library.
     private var accountPlayback = library.signedIn
     private val guest get() = !accountPlayback && !library.signedIn
@@ -303,11 +308,13 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     var disposed = false
         private set
-    val player = ExoPlayer.Builder(context.applicationContext,CaptionRenderers(context.applicationContext))
+    private fun playerBuilder(context: Context) = ExoPlayer.Builder(context,CaptionRenderers(context))
         .setAudioAttributes(AudioAttributes.DEFAULT, !previewOnly || library.shortPreview == ShortPreviewMode.SOUND)
         .setHandleAudioBecomingNoisy(true)
-        .apply { configureVideoBuffer(this,library.bufferMode) }
-        .build()
+    private val prepared = buffer?.attach { playerBuilder(context.applicationContext) }
+    private val bufferedSource = prepared?.second
+    val player = prepared?.first ?: playerBuilder(context.applicationContext)
+        .apply { configureVideoBuffer(this,library.bufferMode) }.build()
     private val hasChat = film.live && !tube?.chatToken.isNullOrEmpty()
     val chatOn get() = hasChat && library.chatVisible
     private val transport = tube?.transport
@@ -494,8 +501,14 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             reportGuest("Media3 preferredHeight=$cap")
         }
         player.trackSelectionParameters = trackPreferences.prepare(player.trackSelectionParameters)
-        if (paired == null) player.setMediaItem(source, start)
-        else player.setMediaSource(paired, start)
+        when {
+            bufferedSource != null -> {
+                reportGuest("Shorts buffered complete=${buffer?.completed}")
+                player.setMediaSource(bufferedSource, start.coerceAtLeast(0))
+            }
+            paired != null -> player.setMediaSource(paired, start)
+            else -> player.setMediaItem(source, start)
+        }
         reportGuest("Media3 open id=${film.id} startMs=${start.takeIf { it >= 0 } ?: 0}")
         player.prepare()
         if (foreground) player.play()
@@ -792,7 +805,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame dropped=$droppedFrames")
         player.removeListener(this)
         player.removeAnalyticsListener(audio)
-        player.release()
+        try { player.release() } finally { buffer?.close() }
     }
 
     private fun notifyUser(text: String) {
