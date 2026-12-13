@@ -46,7 +46,7 @@ internal fun BoxScope.ShortActions(session: NativeSession, h: HomeState) {
     PlayerAccountActions(session,h)
     var firstHint by remember(session) { mutableStateOf(!h.lib.flag("shortIntroSeen",false)) }
     if(firstHint && session.panel != NativePanel.HIDDEN) SideEffect { firstHint = false }
-    if(firstHint && session.panel == NativePanel.HIDDEN && !session.settingsOpen && session.error == null) {
+    if(firstHint && session.panel == NativePanel.HIDDEN && session.error == null) {
         LaunchedEffect(session) {
             h.lib.set("shortIntroSeen",true)
             delay(3000)

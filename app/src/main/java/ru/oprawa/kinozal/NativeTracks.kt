@@ -11,7 +11,7 @@ internal enum class NativeAction(val title: String, val type: Int = C.TRACK_TYPE
     SAVE("Сохранить"), CHANNEL("Канал"), DETAILS("Описание"), COMMENTS("Комментарии"), DIM("Затемнение"), EDGE("К эфиру"), CHAT("Чат"), PLAY("Воспроизведение"),
     QUALITY("Качество", C.TRACK_TYPE_VIDEO), SPEED("Скорость"),
     CAPTIONS("Субтитры", C.TRACK_TYPE_TEXT), AUDIO("Звук", C.TRACK_TYPE_AUDIO),
-    SETTINGS("Настройки"), MORE("Ещё"), LIKE("Нравится")
+    NIGHT("Чёрный экран"), MORE("Ещё"), LIKE("Нравится")
 }
 
 internal data class NativeOption(
@@ -33,12 +33,7 @@ internal fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0").repl
 // A selected rendition may be several buffered seconds ahead of the visible frame.
 internal data class NativeVideoQuality(val current: Int = 0, val manual: Int = 0, val cap: Int = 0) {
     val currentLabel get() = if (current > 0) "${current}p" else "…"
-    val modeBadge get() = when {
-        manual > 0 && current != manual -> "→ ${manual}p"
-        manual > 0 -> "Вручную"
-        cap > 0 -> "до ${cap}p"
-        else -> "Авто"
-    }
+    val buttonLabel get() = if (manual > 0) currentLabel else "Авто"
     val status get(): String {
         val mode = when {
             manual > 0 -> "Выбрано ${manual}p"

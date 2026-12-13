@@ -8,7 +8,12 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -22,11 +27,11 @@ fun stamp(ms: Long): String {
     else "%d:%02d".format(Locale.ROOT, s/60, s%60)
 }
 
-internal val LocalProfileSwitch = staticCompositionLocalOf<(Int) -> Unit> { error("Missing profile action") }
 internal val LocalLibrary = staticCompositionLocalOf<Library> { error("Missing profile") }
 
 enum class Remote { LEFT, RIGHT, UP, DOWN, OK, HOLD, BACK, PLAY, PAUSE, TOGGLE }
 class MainActivity : ComponentActivity() {
+    internal val night = NightScreen()
     internal val inputs = mutableListOf<InputTarget>()
     var webKeys = false
     var upperLayer: ((Remote) -> Unit)? = null
@@ -93,7 +98,6 @@ class MainActivity : ComponentActivity() {
                         profile = index
                     }
                     CompositionLocalProvider(LocalLibrary provides library,
-                        LocalProfileSwitch provides ::switchProfile,
                         LocalTvAccount provides tv,
                         LocalDensity provides Density(density.density, density.fontScale * textScale)) {
                         var current by remember { mutableStateOf<Film?>(null) }
@@ -113,10 +117,13 @@ class MainActivity : ComponentActivity() {
                                 leavePlayerChannel = { channelPanel = null }
                             }
                         }
-                        BackHandler { stopSeeking(); route(Remote.BACK) }
+                        BackHandler { stopSeeking(); if (!night.wake()) route(Remote.BACK) }
                         DisposableEffect(film) {
                             if (film != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                            onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                            onDispose {
+                                night.reset()
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
                         }
                         var askHistory by remember { mutableStateOf(connected && !library.prefs.contains("youtubeHistory")) }
                         if(askHistory) HistoryPermission { enable ->
@@ -145,6 +152,9 @@ class MainActivity : ComponentActivity() {
                                     channelPanel = null
                                 }
                             }
+                            // Cover subtitles, chat, clock, notices and even source retries.
+                            // The Media3 surface and audio session stay attached underneath.
+                            if (film != null && night.active) Box(Modifier.fillMaxSize().background(Color.Black))
                         }
                     }
                 }
@@ -153,6 +163,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        night.reset()
         stopSeeking()
         releaseRight(false)
         inputs.lastOrNull()?.pause?.invoke()
@@ -175,6 +186,7 @@ class MainActivity : ComponentActivity() {
         val down = event.action == KeyEvent.ACTION_DOWN
         val first = down && event.repeatCount == 0
         if (first) stopSeeking()
+        if (night.consume(event.keyCode,down,event.repeatCount)) return true
         if (seekHold.owns(event.keyCode)) {
             if (!down) stopSeeking()
             return true

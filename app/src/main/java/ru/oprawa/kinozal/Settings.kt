@@ -38,9 +38,9 @@ internal enum class SettingsGroup(val title: String, vararg val rows: Setting) {
     EXTRA("Дополнительно", BUFFER, DIRECT, INDEX, PROFILE, RECORD, SAVE_SEARCH, CLEAR_VIEWS, CLEAR_SEARCH, ABOUT, UPDATE)
 }
 
-internal class SettingsPlace(player: Boolean) {
-    var group by mutableStateOf(if(player) SettingsGroup.PLAYER else SettingsGroup.HOME)
-    var inside by mutableStateOf(player)
+internal class SettingsPlace {
+    var group by mutableStateOf(SettingsGroup.HOME)
+    var inside by mutableStateOf(false)
     val cursors = mutableStateMapOf<SettingsGroup, Setting>()
     val item get() = cursors[group] ?: group.rows.first()
 }

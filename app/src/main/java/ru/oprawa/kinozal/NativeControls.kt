@@ -191,7 +191,7 @@ private fun BoxScope.ShortCard(layout: ShortControlLayout, shortScreen: Boolean,
             PLAY -> if (s?.playing != false) "Пауза" else "Воспроизвести"
             LIKE -> if (s?.shortLiked == true) "Убрать отметку" else selected.title
             SAVE -> if (s?.saved == true) "Убрать закладку" else selected.title
-            QUALITY -> s?.videoQuality?.let { "${it.currentLabel} · ${it.modeBadge}" } ?: selected.title
+            QUALITY -> s?.videoQuality?.buttonLabel ?: "Авто"
             SPEED -> "Скорость · ${speedLabel(s?.speed ?: 1f)}"
             else -> selected.title
         }
@@ -224,6 +224,9 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
         .26f to Color.Transparent, .46f to Color.Transparent, 1f to Color(0xFA000000)
     )))
     if (!seeking && s.clockVisible) PlayerClock()
+    if (!seeking && !s.live && s.buttonTarget == NIGHT)
+        TransportText(NIGHT.title,14,bold = true,modifier = Modifier.align(Alignment.TopStart)
+            .padding(start=24.dp,top=21.dp).background(ink,CircleShape).padding(12.dp,5.dp))
     if (s.live && !seeking) {
         Row(Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 21.dp,
             end = if (s.clockVisible) 115.dp else 24.dp),
@@ -281,9 +284,13 @@ private fun BoxScope.Transport(s: NativeSession, markers: List<Segment>) {
                 Timeline(point,length,emptyList(),"Эфир",startLabel = if (seeking) "−" + stamp(length)
                     else "−" + stamp(s.liveDelay))
             }
-            if (!seeking && s.buttonTarget == DIM)
-                TransportText(if (s.dim) "Снять затемнение" else "Затемнить экран",14,bold = true,
-                    modifier = Modifier.background(ink,CircleShape).padding(12.dp,5.dp))
+            val hint = when (s.buttonTarget) {
+                NIGHT -> NIGHT.title
+                DIM -> if (s.dim) "Снять затемнение" else "Затемнить экран"
+                else -> null
+            }
+            if (!seeking && hint != null) TransportText(hint,14,bold = true,
+                modifier = Modifier.background(ink,CircleShape).padding(12.dp,5.dp))
         } else if (length > 0) {
             Timeline(if (seeking) s.cursor else s.position,length,markers,stamp(length),s.chapters)
         }
@@ -392,7 +399,7 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         else -> if (language != null) "${action.title}, ${language.description}" else action.title
     }
     val label = when (action) {
-        QUALITY -> if (s == null) NativeVideoQuality(cap = LocalLibrary.current.qualityCap).modeBadge else ""
+        QUALITY -> quality?.buttonLabel ?: "Авто"
         EDGE -> action.title
         SPEED -> {
             val speed = s?.speed ?: LocalLibrary.current.defaultSpeed
@@ -405,10 +412,6 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         .then(accessible).background(if (selected) foreground else Color(0xFF25272B), CircleShape),
         contentAlignment = Alignment.Center) {
         when {
-            !compact && quality != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TransportText(quality.currentLabel,14,color,true)
-                TransportText(quality.modeBadge,10,if (selected) ink else muted,true)
-            }
             !compact && label.isNotEmpty() -> TransportText(label, if(action == SPEED) 12 else 14,color,true)
             action == PLAY && !playing -> Canvas(Modifier.size(21.dp)) {
                 drawPath(Path().apply {
@@ -436,7 +439,7 @@ private fun BoxScope.MoreButtons(s: NativeSession) {
             val text = when (action) {
                 SAVE -> if (s.saved) "Убрать из сохранённых" else action.title
                 LIKE -> if (s.shortLiked) "Убрать отметку" else action.title
-                QUALITY -> "${action.title} · ${s.videoQuality.currentLabel}"
+                QUALITY -> "${action.title} · ${s.videoQuality.buttonLabel}"
                 DIM -> if (s.dim) "Светлее" else "Темнее"
                 else -> action.title
             }

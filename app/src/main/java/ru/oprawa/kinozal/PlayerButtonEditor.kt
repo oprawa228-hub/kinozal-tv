@@ -27,10 +27,21 @@ internal fun PlayerButtons.editorRows(signedIn: Boolean): List<NativeAction> {
     return items.filterNot { it in hidden } + items.filter { it in hidden }
 }
 
-private fun examples(action: NativeAction) = when (action) {
+internal fun editorActions(action: NativeAction, signedIn: Boolean) = when (action) {
     DIM, EDGE -> broadcastActions(chat = true, quality = true, delayed = true, captions = true, audio = true)
     SAVE -> listOf(SAVE,CHANNEL,DETAILS,COMMENTS,QUALITY,SPEED,CAPTIONS,AUDIO)
-    else -> listOf(CHANNEL,DETAILS,COMMENTS,QUALITY,SPEED,CAPTIONS,AUDIO)
+    else -> listOfNotNull(NIGHT,CHANNEL,DETAILS,if(signedIn) LIKE else null,COMMENTS,QUALITY,SPEED,CAPTIONS,AUDIO)
+}
+
+private const val RowHeight = 38
+private const val RowGap = 3
+private const val HiddenHeading = 28
+
+// Keep every switch reachable on compact screens as well as a 540 dp TV.
+internal fun editorWindow(count: Int, index: Int, hasHidden: Boolean, height: Int): IntRange {
+    val room = height - if(hasHidden) HiddenHeading + RowGap else 0
+    val capacity = ((room + RowGap) / (RowHeight + RowGap)).coerceAtLeast(1)
+    return visibleTrackRange(count,index,capacity)
 }
 
 // Render the actual controls in the same proportions as a 960 dp TV. A preview
@@ -49,7 +60,7 @@ private fun ButtonExample(strip: PlayerStrip, focused: NativeAction, widthDp: In
 @Composable
 internal fun PlayerButtonPreview(library: Library, modifier: Modifier = Modifier) {
     val buttons = remember(library,library.revision) { library.playerButtons() }
-    ButtonExample(buttons.layout(examples(PLAY)),PLAY,884,modifier)
+    ButtonExample(buttons.layout(editorActions(PLAY,library.signedIn)),PLAY,884,modifier)
 }
 
 @Composable
@@ -57,7 +68,7 @@ internal fun PlayerButtonEditor(library: Library, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var saved by remember(library) { mutableStateOf(library.playerButtons()) }
     var draft by remember(library) { mutableStateOf<PlayerButtons?>(null) }
-    var focus by remember(library) { mutableStateOf(CHANNEL) }
+    var focus by remember(library) { mutableStateOf(saved.editorRows(library.signedIn).first()) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val buttons = draft ?: saved
@@ -99,8 +110,8 @@ internal fun PlayerButtonEditor(library: Library, back: () -> Unit) {
     val live = focus == DIM || focus == EDGE
     val width = if (!moving && live && library.chatMode == ChatDisplayMode.SIDE)
         (960 * (1f - chatPaneFraction(library.chatWidth))).toInt() - 40 else 884
-    val strip = buttons.layout(if (moving) rows + COMMENTS + QUALITY else examples(focus),width)
-    Column(Modifier.fillMaxSize().background(Base).padding(38.dp,25.dp)) {
+    val strip = buttons.layout(if (moving) rows + COMMENTS + QUALITY else editorActions(focus,library.signedIn),width)
+    Column(Modifier.fillMaxSize().background(Base).padding(28.dp,20.dp)) {
         Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(30.dp).background(Color(0xff222427),CircleShape),contentAlignment=Alignment.Center) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack,null,Modifier.size(18.dp),tint=White)
@@ -115,32 +126,38 @@ internal fun PlayerButtonEditor(library: Library, back: () -> Unit) {
             },14,Muted)
         }
         Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement = Arrangement.spacedBy(37.dp)) {
-            Column(Modifier.width(351.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            BoxWithConstraints(Modifier.weight(.43f).fillMaxHeight()) {
                 val hiddenStart = rows.indexOfFirst { it in buttons.hidden }
-                for ((i,action) in rows.withIndex()) {
-                    if (i == hiddenStart) Label("Скрытые",13,Muted,true,
-                        modifier=Modifier.padding(start=12.dp,top=6.dp,bottom=3.dp))
+                val window = editorWindow(rows.size,rows.indexOf(focus),hiddenStart >= 0,maxHeight.value.toInt())
+                val compact = maxWidth < 300.dp
+                Column(verticalArrangement=Arrangement.spacedBy(RowGap.dp)) {
+                for (i in window) {
+                    val action = rows[i]
+                    if (hiddenStart >= 0 && i == maxOf(window.first,hiddenStart)) Label("Скрытые",13,Muted,true,
+                        modifier=Modifier.height(HiddenHeading.dp).padding(start=12.dp,top=6.dp))
                     val active = action == focus
                     val visible = action !in buttons.hidden
                     val tint = if (active) Base else if (visible) White else Muted
-                    Row(Modifier.fillMaxWidth().height(42.dp).highlight(active)
+                    Row(Modifier.fillMaxWidth().height(RowHeight.dp).highlight(active)
                         .semantics(mergeDescendants=true) {
                             stateDescription = if (visible) "Включено" else "Выключено"
                         }
-                        .background(if (active) White else Color.Transparent, Corner).padding(horizontal=14.dp),
-                        horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        .background(if (active) White else Color.Transparent, Corner).padding(horizontal=if(compact) 8.dp else 14.dp),
+                        horizontalArrangement=Arrangement.spacedBy(if(compact) 7.dp else 12.dp),verticalAlignment=Alignment.CenterVertically) {
                         PlayerGlyph(action,tint,Modifier.size(21.dp))
-                        Label(action.title,16,tint,active,modifier=Modifier.weight(1f))
+                        Label(action.title,if(compact) 14 else 16,tint,active,modifier=Modifier.weight(1f))
                         if (action == SAVE || action == DIM || action == EDGE)
                             Label(if (action == SAVE) "Shorts" else "Эфир",12,if(active) Base else Muted)
                         if (moving && active) Label("↑  ↓",17,Base,true)
                         else SettingSwitch(visible,active)
                     }
                 }
+                }
             }
-            Column(Modifier.weight(1f)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f/9).clip(RoundedCornerShape(18.dp))) {
+            Column(Modifier.weight(.57f)) {
+                Box(Modifier.weight(1f,fill=false).aspectRatio(16f/9).align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(18.dp))) {
                     EditorScene(library)
                     Box(Modifier.matchParentSize().background(Brush.verticalGradient(
                         .42f to Color.Transparent,1f to Color(0xF3000000))))
@@ -156,18 +173,20 @@ internal fun PlayerButtonEditor(library: Library, back: () -> Unit) {
                 val description = when {
                     error -> "Не удалось сохранить изменение. Проверьте свободное место."
                     moving -> "Перемещайте кнопку стрелками. Она останется на своей стороне от паузы."
+                    focus == NIGHT -> "Слушайте видео или эфир с чёрным экраном. Чтобы вернуть изображение, нажмите ОК или Назад."
+                    focus == AUDIO && !enabled -> "Нажмите ОК, чтобы выбирать звуковую дорожку в плеере, если у видео есть несколько озвучек."
                     !enabled -> "Нажмите ОК, чтобы вернуть кнопку на её место."
                     focus in strip.overflow -> "На панели с чатом мало места. Эта кнопка будет в меню «Ещё»."
                     focus == CHANNEL -> "Откройте страницу автора. «Назад» вернёт к тому же кадру на паузе."
                     focus == DETAILS -> "Описание и главы откроются рядом с видео."
                     focus == SAVE -> "Сохраняйте Shorts в библиотеке на этом устройстве."
-                    focus == DIM -> "Затемните видео, чтобы читать чат во время эфира."
+                    focus == DIM -> "Приглушите яркость видео, чтобы читать чат эфира. Изображение останется видимым."
                     focus == EDGE -> "Возвращайтесь к прямому эфиру после перемотки, если она доступна."
                     focus == SPEED -> "Выбирайте скорость для текущего видео."
                     focus == CAPTIONS -> "Включайте и меняйте субтитры, если они есть у видео."
                     else -> "Выбирайте язык или озвучку у видео с несколькими звуковыми дорожками."
                 }
-                Label(description,15,Muted,lines=3)
+                Label(description,15,Muted,lines=3,modifier=Modifier.height((54f * LocalDensity.current.fontScale + 4f).dp))
             }
         }
         Row(Modifier.height(28.dp).padding(start=5.dp),verticalAlignment=Alignment.CenterVertically,

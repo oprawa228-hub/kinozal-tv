@@ -165,7 +165,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
     Box(Modifier.fillMaxSize().background(Base)) {
         if(fromSettings) {
-            SettingsSurface(h,tv,changeProfile,false) {
+            SettingsSurface(h,tv,changeProfile) {
                 h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
                 h.cursor = h.menu.size + h.pins.size
                 if(h.page != Page.COLLECTION && h.page !in h.menu) h.home()

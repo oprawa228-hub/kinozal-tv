@@ -6,7 +6,7 @@ internal const val PLAYER_BUTTONS_KEY = "player.buttons.v1"
 
 // Slots persist even when hidden or unavailable for a particular video. The
 // order is always screen order, left to right, with a fixed centre on PLAY.
-private val leftSlots = listOf(SAVE, CHANNEL, DETAILS, DIM, EDGE)
+private val leftSlots = listOf(NIGHT, SAVE, CHANNEL, DETAILS, DIM, EDGE)
 private val rightSlots = listOf(SPEED, CAPTIONS, AUDIO)
 private val optional = leftSlots + rightSlots
 
@@ -21,8 +21,13 @@ internal data class PlayerButtons private constructor(
             val requested = encoded.mapNotNull { name ->
                 optional.firstOrNull { it.name == name.removePrefix("-") }
             }
-            val all = (requested + optional).distinct()
+            // Old layouts have no moon slot. Add it at the far left once,
+            // without moving it again after the user edits or hides it.
+            val all = ((if (NIGHT in requested) requested else listOf(NIGHT) + requested) + optional).distinct()
             val hidden = optional.filterTo(mutableSetOf()) { "-" + it.name in encoded }
+            // v1 saved both visible and hidden slots. An explicit AUDIO is a
+            // user layout, even if it matches the former default.
+            if (AUDIO !in requested) hidden.add(AUDIO)
             return PlayerButtons(all.filter { it in leftSlots } + all.filter { it in rightSlots }, hidden)
         }
     }
@@ -56,18 +61,25 @@ internal data class PlayerButtons private constructor(
         left.addAll(listOf(LIKE, COMMENTS, CHAT).filter { it in available })
         val right = enabled.filter { it in rightSlots }.toMutableList()
         if (QUALITY in available) right.add(0, QUALITY)
-        right.add(SETTINGS)
         // The middle button is 56 dp. Reserve at least 10 dp on both sides.
         val room = (widthDp - 76) / 2
         fun fits(group: List<NativeAction>, gap: Int) = playerGroupWidth(group, gap) <= room
-        val gap = if (fits(left, 5) && fits(right, 5)) 5 else 3
+        val gap = when {
+            fits(left,5) && fits(right,5) -> 5
+            // Even beside the widest chat on a compact TV, leave room for
+            // quality and overflow on the right, the moon and chat on the left.
+            QUALITY in right && !fits(listOf(QUALITY,MORE),3) -> 1
+            else -> 3
+        }
         val overflow = mutableSetOf<NativeAction>()
         if (!fits(left,gap) || !fits(right,gap)) {
             // Use one overflow entry even if both sides run out of space.
-            val moreLeft = !fits(left,gap) || !fits(listOf(QUALITY, MORE, SETTINGS),gap)
-            if (moreLeft) left.add(0, MORE) else right.add(right.lastIndex, MORE)
+            val moreLeft = !fits(right + MORE,gap) &&
+                (fits(left + MORE,gap) || QUALITY in right && !fits(listOf(QUALITY,MORE),gap))
+            if (moreLeft) left.add(if (left.firstOrNull() == NIGHT) 1 else 0, MORE) else right.add(MORE)
             while (!fits(left,gap)) {
-                val extra = left.firstOrNull { it in leftSlots } ?: break
+                val extra = left.firstOrNull { it in leftSlots && it != NIGHT }
+                    ?: left.firstOrNull { it == NIGHT } ?: break
                 left.remove(extra)
                 overflow.add(extra)
             }
@@ -102,7 +114,7 @@ internal data class PlayerStrip(
 internal fun playerButtonWidth(action: NativeAction): Int = when (action) {
     PLAY -> 56
     QUALITY -> 76
-    EDGE -> 90
+    EDGE -> 84
     else -> 44
 }
 

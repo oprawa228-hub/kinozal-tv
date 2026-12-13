@@ -35,6 +35,9 @@ class ShortControlsTest {
             val visible = visibleTrackRange(actions.size,index,layout.capacity)
             assertEquals(PLAY,actions[visible.first + layout.capacity/2])
             assertTrue(LIKE in actions)
+            assertFalse(NIGHT in actions)
+            assertFalse(AUDIO in actions)
+            assertTrue(AUDIO in buttons.toggle(AUDIO).layout(available).actions)
         }
     }
 }

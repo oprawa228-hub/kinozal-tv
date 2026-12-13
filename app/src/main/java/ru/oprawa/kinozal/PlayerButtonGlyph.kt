@@ -1,24 +1,17 @@
 package ru.oprawa.kinozal
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.tv.material3.Icon
 import ru.oprawa.kinozal.NativeAction.*
 
 /** 24-unit drawings shared by the transport, rearrangement screen and previews. */
 @Composable
 internal fun PlayerGlyph(action: NativeAction, tint: Color, modifier: Modifier) {
-    if (action == SETTINGS) {
-        Icon(Icons.Default.Settings, null, modifier, tint = tint)
-        return
-    }
     Canvas(modifier) {
         val pen = Stroke(1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun line(x: Float, y: Float, endX: Float, endY: Float) =
@@ -101,6 +94,14 @@ internal fun PlayerGlyph(action: NativeAction, tint: Color, modifier: Modifier) 
                     dot(12f,13.7f,1.8f)
                     line(12f,13.7f,16.5f,9f)
                 }
+                NIGHT -> drawPath(Path().apply {
+                    moveTo(10f,2.7f)
+                    cubicTo(5.8f,3.6f,2.6f,7.4f,2.6f,12f)
+                    cubicTo(2.6f,17.2f,6.8f,21.4f,12f,21.4f)
+                    cubicTo(16.6f,21.4f,20.4f,18.2f,21.3f,14f)
+                    cubicTo(14.1f,16.9f,7.1f,9.9f,10f,2.7f)
+                    close()
+                },tint,style=pen)
                 DIM -> {
                     drawCircle(tint,9f,Offset(12f,12f),style=pen)
                     drawArc(tint,90f,180f,true,Offset(3f,3f),Size(18f,18f))
@@ -132,7 +133,6 @@ internal fun PlayerGlyph(action: NativeAction, tint: Color, modifier: Modifier) 
                     line(8f,20.4f,16f,20.4f)
                 }
                 MORE -> for (x in listOf(5f,12f,19f)) dot(x,12f,1.7f)
-                SETTINGS -> Unit
             }
         }
     }

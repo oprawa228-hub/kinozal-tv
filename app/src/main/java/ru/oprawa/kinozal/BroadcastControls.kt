@@ -32,7 +32,8 @@ internal fun broadcastStart(at: Long, now: Long): String {
 internal fun broadcastActions(
     chat: Boolean, quality: Boolean, delayed: Boolean, captions: Boolean = false, audio: Boolean = false
 ) = buildList {
-    add(DIM)
+    add(NIGHT)
+    if (chat) add(DIM)
     if (delayed) add(EDGE)
     if (chat) add(CHAT)
     add(PLAY)

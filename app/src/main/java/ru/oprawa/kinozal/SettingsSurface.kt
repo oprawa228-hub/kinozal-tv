@@ -36,17 +36,11 @@ internal fun AccountPanel(h: HomeState, tv: TvAccount) {
     else AccountScreen(false, tv::login, tv::logout, h.identity) { h.area = h.beforeAccount }
 }
 
-@Composable
-internal fun PlayerSettingsOverlay(library: Library, back: () -> Unit) {
-    val h = remember(library) { HomeState(library).apply { area = Area.SETTINGS } }
-    SettingsSurface(h,LocalTvAccount.current,LocalProfileSwitch.current,true,back)
-}
-
 // Keep just the cursor while an editor, login or search is open. Neither an
 // animation nor a key handler for a hidden screen should remain mounted.
 @Composable
-internal fun SettingsSurface(h: HomeState, tv: TvAccount, change: (Int) -> Unit, player: Boolean, back: () -> Unit) {
-    val place = remember(h) { SettingsPlace(player) }
+internal fun SettingsSurface(h: HomeState, tv: TvAccount, change: (Int) -> Unit, back: () -> Unit) {
+    val place = remember(h) { SettingsPlace() }
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
     SettingsIdentity(h,tv)

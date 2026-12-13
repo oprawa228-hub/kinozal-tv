@@ -10,12 +10,10 @@ class PreviewTenSettingsTest {
         val entries = SettingsGroup.entries.flatMap { it.rows.asList() }
         assertEquals(Setting.entries.toSet(),entries.toSet())
         assertEquals(entries.distinct(),entries)
-        val menu = SettingsPlace(player = false)
+        val menu = SettingsPlace()
         assertEquals(SettingsGroup.HOME,menu.group)
         assertFalse(menu.inside)
-        val player = SettingsPlace(player = true)
-        assertTrue(player.inside)
-        assertEquals(SettingsGroup.PLAYER,player.group)
+        val player = SettingsPlace().apply { group = SettingsGroup.PLAYER; inside = true }
         assertEquals(BUTTONS,player.item)
         player.cursors[SettingsGroup.PLAYER] = SUBTITLES
         player.group = SettingsGroup.LIVE

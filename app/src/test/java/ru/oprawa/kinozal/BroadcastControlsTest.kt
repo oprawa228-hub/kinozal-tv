@@ -9,11 +9,11 @@ import java.time.ZoneId
 class BroadcastControlsTest {
     @Test fun liveRowKeepsChatAndQualityBesidePauseWithoutVodActions() {
         val buttons = PlayerButtons.read()
-        assertEquals(listOf(DIM,CHAT,PLAY,QUALITY,SETTINGS),
+        assertEquals(listOf(NIGHT,DIM,CHAT,PLAY,QUALITY),
             buttons.layout(broadcastActions(true,true,false),540).actions)
-        assertEquals(listOf(DIM,EDGE,CHAT,PLAY,QUALITY,SETTINGS),
+        assertEquals(listOf(NIGHT,DIM,EDGE,CHAT,PLAY,QUALITY),
             buttons.layout(broadcastActions(true,true,true),540).actions)
-        assertEquals(listOf(DIM,PLAY,SETTINGS),
+        assertEquals(listOf(NIGHT,PLAY),
             buttons.layout(broadcastActions(false,false,false)).actions)
         assertEquals(PLAY,buttons.layout(broadcastActions(true,true,false)).anchor(EDGE))
         assertEquals(CHAT,buttons.layout(broadcastActions(true,true,true)).anchor(CHAT))
@@ -22,14 +22,17 @@ class BroadcastControlsTest {
     @Test fun liveAccessibilityTracksAppearOnlyWhenAvailableAndRespectEditor() {
         val buttons = PlayerButtons.read()
         val withText = broadcastActions(chat = false,quality = true,delayed = false,captions = true)
-        assertEquals(listOf(DIM,PLAY,QUALITY,CAPTIONS,SETTINGS),buttons.layout(withText).actions)
+        assertEquals(listOf(NIGHT,PLAY,QUALITY,CAPTIONS),buttons.layout(withText).actions)
         val all = broadcastActions(chat = true,quality = true,delayed = true,captions = true,audio = true)
         val narrow = buttons.layout(all,507)
-        assertEquals(listOf(QUALITY,MORE,SETTINGS),narrow.right)
-        assertEquals(listOf(CAPTIONS,AUDIO),narrow.overflow)
+        assertEquals(listOf(NIGHT,EDGE,CHAT),narrow.left)
+        assertEquals(listOf(QUALITY,CAPTIONS,MORE),narrow.right)
+        assertEquals(listOf(DIM),narrow.overflow)
         val shown = buttons.layout(all,565)
-        assertEquals(listOf(QUALITY,CAPTIONS,AUDIO,SETTINGS),shown.right)
-        assertEquals(listOf(QUALITY,AUDIO,SETTINGS),buttons.toggle(CAPTIONS).layout(all,507).right)
+        assertEquals(listOf(QUALITY,CAPTIONS),shown.right)
+        assertEquals(listOf(QUALITY,CAPTIONS,AUDIO),buttons.toggle(AUDIO).layout(all,565).right)
+        assertEquals(listOf(QUALITY,AUDIO,MORE),buttons.toggle(AUDIO).toggle(CAPTIONS).layout(all,507).right)
+        assertEquals(listOf(DIM,EDGE,CHAT),buttons.toggle(NIGHT).layout(all,507).left)
         assertFalse(shown.actions.any { it in listOf(SPEED,COMMENTS,SAVE,DETAILS,CHANNEL) })
     }
 
