@@ -49,6 +49,7 @@ internal suspend fun nextAccountPage(
     var page = start
     val seen = hashSetOf<String?>()
     val items = linkedMapOf<String,Film>()
+    val headings = mutableMapOf<String,String>()
     val minimum = if(home && start == null) 2 else 1
     repeat(4) {
         currentCoroutineContext().ensureActive()
@@ -56,12 +57,14 @@ internal suspend fun nextAccountPage(
         val result = load(page)
         currentCoroutineContext().ensureActive()
         for(item in result.items) {
-            if((!home || !item.short) && item.key !in existing) items.putIfAbsent(item.key,item)
+            if(home && item.short || item.key in existing || items.putIfAbsent(item.key,item) != null) continue
+            if(home) result.homeHeadings[item.key]?.let { headings[item.key] = it }
         }
         page = result.next?.takeUnless { it in seen }
-        if((items.size >= minimum && (!home || start != null || accountHero(items.values.toList()) != null)) || page == null) return AccountPage(items.values.toList(),page)
+        if((items.size >= minimum && (!home || start != null || accountHero(items.values.toList()) != null)) || page == null)
+            return AccountPage(items.values.toList(),page,homeHeadings=headings)
     }
-    return AccountPage(items.values.toList(),page)
+    return AccountPage(items.values.toList(),page,homeHeadings=headings)
 }
 
 internal fun needNextPage(area: Area, home: Boolean, size: Int, index: Int): Boolean {
@@ -189,6 +192,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             h.select(visible,h.index(visible))
         }
         if(group == "HOME") {
+            h.homeHeadings = if(append) h.homeHeadings + result.homeHeadings else result.homeHeadings
             h.online = items
             h.rank(resetHero = !append)
             if(h.picks().isEmpty()) {
@@ -254,7 +258,9 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     }
     val data = h.grid()
     val cursor = h.continuations[group]
-    val atEnd = needNextPage(h.area,group == "HOME",data.size,h.index(data))
+    val atEnd = if(group == "HOME" && h.area == Area.WALL)
+        h.homeFeed.nearEnd(h.index(data)) || (cursor != null && cursor == h.requestedHomePage)
+        else needNextPage(h.area,group == "HOME",data.size,h.index(data))
     LaunchedEffect(h,group,cursor,atEnd,h.busy,h.pagingFailure,retry,move) {
         if(section == AccountFeed.SHORTS || h.inChannel || h.busy || !atEnd || cursor == null || h.failure || h.pagingFailure == group) return@LaunchedEffect
         try {

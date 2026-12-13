@@ -100,9 +100,11 @@ internal class RelatedShelf(
     fun append(page: RelatedPage, muted: (Film) -> Boolean): RelatedShelf {
         val keys = items.mapTo(HashSet()) { it.key }
         val added = page.items.filter { keys.add(it.key) && !muted(it) }
-        val result = (items + added).take(400)
+        // Only a deliberate move towards the visible end triggers another page.
+        // Stop on exhaustion or a stalled cursor, not halfway through a page.
+        val result = items + added
         val empty = if (added.isEmpty()) emptyPages + 1 else 0
-        val next = page.next?.takeIf { it.token !in visited && empty < 3 && result.size < 400 }
+        val next = page.next?.takeIf { it.token !in visited && empty < 3 }
         return RelatedShelf(result, next, if (next == null) emptySet() else visited + next.token, empty, next != null)
     }
 }

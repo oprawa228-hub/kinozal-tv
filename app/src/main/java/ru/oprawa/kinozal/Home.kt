@@ -138,12 +138,9 @@ private fun Modifier.catalogueSpace(edge: State<Dp>, rail: Boolean) = layout { m
 
 @Composable
 private fun PreloadWall(h: HomeState, ahead: Int) {
-    val items = h.picks()
-    val wall = h.area == Area.WALL
-    val first by remember(h,items,wall) {
-        derivedStateOf(structuralEqualityPolicy()) { if(wall) firstGridItem(h.index(items),3) else 0 }
-    }
-    PrefetchCards(h,items,first,if(wall) 6 else 3,ahead)
+    val feed = h.homeFeed
+    val focus = if(h.area == Area.WALL) feed.position(h.index(feed.items)) else null
+    PrefetchCards(h,feed.previews(focus,ahead,h.shelfPositions),0,0,ahead)
 }
 
 @Composable
@@ -161,7 +158,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
     MoreSubscriptionUploads(h)
     if(h.page == Page.HOME) {
         HomeDiscovery(h)
-        if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null) {
+        if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null && lib.prefetchRows > 0) {
             PreloadWall(h,lib.prefetchRows * 3)
         }
     }
@@ -194,7 +191,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             Box(Modifier.fillMaxSize().catalogueSpace(edge,rail=false).clipToBounds()) {
                 when(h.page) {
                     Page.HOME -> if(h.area == Area.WALL || (expanded && h.origin==Area.WALL)) {
-                        Grid(h,"Для вас",3)
+                        HomeWall(h)
                     } else Hero(h,expanded)
                     Page.SEARCH -> if(h.area == Area.SEARCH) {
                         Search(h.search,lib,false,::open,{h.showMenu()},{if(it.kind==Kind.VIDEO) h.popup=Popup(it) else open(it)})
@@ -281,9 +278,12 @@ private fun Hero(h:HomeState, narrow:Boolean) {
                     }
                 }
             }
-            Heading("Для вас",false)
-            Spacer(Modifier.height(9.dp))
-            CardRow(h,h.picks().take(if(narrow) 2 else 3),if(narrow) 2 else 3,-1)
+            h.homeFeed.rows.firstOrNull()?.let { row ->
+                Heading(row.title,false)
+                Spacer(Modifier.height(9.dp))
+                if(row.channels) HomeChannels(h,row,-1)
+                else CardRow(h,row.cards.take(if(narrow) 2 else 3),if(narrow) 2 else 3,-1)
+            }
         }
     }
 }

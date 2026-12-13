@@ -127,6 +127,18 @@ class WatchNextTest {
         }
     }
 
+    @Test fun longSuggestionStripRetainsBothEndsUntilTheSourceIsExhausted() {
+        val videos = (0..420).map { nasa.copy(id=it.toString().padStart(11,'0')) }
+        var result = RelatedShelf()
+        videos.take(420).chunked(30).forEachIndexed { index, batch ->
+            result = result.append(RelatedPage(batch,RelatedCursor("page$index",false))) { false }
+            assertTrue(result.hasMore)
+        }
+        result = result.append(RelatedPage(videos.takeLast(2),null)) { false }
+        assertEquals(videos,result.items)
+        assertFalse(result.hasMore)
+    }
+
     @Test fun duplicatePagesCannotMoveSelectionOrCreateAnEndlessRequestLoop() {
         fun page(film: Film, token: String) = RelatedPage(listOf(film),RelatedCursor(token,false))
         val first = RelatedShelf().append(page(nasa,"A")) { false }

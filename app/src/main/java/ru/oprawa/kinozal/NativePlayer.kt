@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -355,7 +356,6 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private var triedInferredVoice = false
     private var previousTracks: TrackSelectionParameters? = null
     private var rollbackUntil = 0L
-    private var previousQuality: TrackSelectionOverride? = null
     private var quality: TrackSelectionOverride? = null
     private var tracks = Tracks.EMPTY
     private var languages by mutableStateOf<Map<NativeAction,List<NativeOption>>>(emptyMap())
@@ -425,7 +425,15 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     val saved get() = guest && library.has("saved", film)
     var dim by mutableStateOf(false)
     var ended by mutableStateOf(false)
-    var height by mutableIntStateOf(0)
+    var videoQuality by mutableStateOf(NativeVideoQuality())
+        private set
+    // Called on the playback thread for every frame. Sample on the existing UI tick
+    // instead of posting callbacks or touching Compose state at video frame rate.
+    @Volatile private var frameHeight = 0
+    private var outputStarted = false
+    private val frameMetadata = VideoFrameMetadataListener { _, _, format, _ ->
+        if (frameHeight != format.height) frameHeight = format.height
+    }
     private var preferredSpeed = library.defaultSpeed
     private var preferredQuality = library.qualityCap
     private var ranked = library.flag("rankComments",false)
@@ -491,6 +499,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         }
         player.addListener(this)
         player.addAnalyticsListener(audio)
+        player.setVideoFrameMetadataListener(frameMetadata)
         val start = if (film.live || film.id == "segment-test") C.TIME_UNSET
             else recoveryPosition ?: library.start(film).takeIf { guest || it > 0 } ?: C.TIME_UNSET
         if (speed != 1f) player.setPlaybackSpeed(speed)
@@ -515,7 +524,10 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     override fun onRenderedFirstFrame() {
-        if (disposed || firstFrame || player.currentMediaItem?.mediaId != film.id) return
+        if (disposed || player.currentMediaItem?.mediaId != film.id) return
+        outputStarted = true
+        updateOutput()
+        if (firstFrame) return
         firstFrame = true
         history?.samplePlayer()
         if (guest && !previewOnly) library.watched(film)
@@ -535,12 +547,39 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     }
 
     override fun onVideoSizeChanged(videoSize: VideoSize) {
-        height = videoSize.height
-        if (height > 0) reportGuest("Media3 output=${videoSize.width}x$height position=${player.currentPosition}")
+        if (videoSize.height > 0) reportGuest("Media3 output=${videoSize.width}x${videoSize.height} position=${player.currentPosition}")
+    }
+
+    private fun updateOutput() {
+        if (!outputStarted) return
+        val next = videoQuality.withOutput(frameHeight, player.videoSize.height)
+        if (next != videoQuality) {
+            videoQuality = next
+            reportGuest("Media3 quality current=${next.current} manual=${next.manual} cap=${next.cap}")
+        }
+    }
+
+    override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+        updateQualityMode(parameters)
+        if (panel == NativePanel.CHOICES && command == QUALITY) options = choices(QUALITY)
+    }
+
+    private fun updateQualityMode(parameters: TrackSelectionParameters) {
+        // A live playlist refresh can remove the group targeted by an old override.
+        val selected = parameters.overrides.values.firstOrNull { choice ->
+            choice.mediaTrackGroup.type == C.TRACK_TYPE_VIDEO && choice.trackIndices.size == 1 &&
+                tracks.groups.any { it.mediaTrackGroup == choice.mediaTrackGroup && it.isTrackSupported(choice.trackIndices[0]) }
+        }
+        quality = selected
+        videoQuality = videoQuality.copy(
+            manual = selected?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).height } ?: 0,
+            cap = parameters.maxVideoHeight.takeIf { it in 1 until Int.MAX_VALUE } ?: 0
+        )
     }
 
     override fun onTracksChanged(tracks: Tracks) {
         this.tracks = tracks
+        updateQualityMode(player.trackSelectionParameters)
         languages = listOf(AUDIO,CAPTIONS).associateWith { nativeOptions(it,tracks,null,speed) }
         updateActions()
         if (!live && !firstFrame && !triedInferredVoice && previousTracks == null &&
@@ -686,7 +725,6 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         if (previous != null && clockMs() < rollbackUntil) {
             player.trackSelectionParameters = previous
             trackPreferences.rollback()
-            quality = previousQuality
             notifyUser("Дорожка недоступна. Возвращаем прежнюю")
             player.prepare()
             return
@@ -769,6 +807,9 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             }
             is LiveSource.Updated -> {
                 val item = source.buildUpon().setUri(result.hls).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                outputStarted = false
+                frameHeight = 0
+                videoQuality = NativeVideoQuality()
                 player.setMediaItem(item)
                 if (!disposed && !reconnect.terminal && reconnect.pending == null) player.prepare()
             }
@@ -805,6 +846,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         reportGuest("Media3 release position=${player.currentPosition} frame=$firstFrame dropped=$droppedFrames")
         player.removeListener(this)
         player.removeAnalyticsListener(audio)
+        player.clearVideoFrameMetadataListener(frameMetadata)
         try { player.release() } finally { buffer?.close() }
     }
 
@@ -821,6 +863,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
 
     fun tick(segments: List<Segment>) {
         val now = clockMs()
+        updateOutput()
         position = player.currentPosition.coerceAtLeast(0)
         duration = player.duration.coerceAtLeast(0)
         history?.samplePlayer(now, position, duration)
@@ -914,7 +957,6 @@ internal class NativeSession(context: Context, val film: Film, private val libra
         } else {
             val type = command.type
             previousTracks = player.trackSelectionParameters
-            previousQuality = quality
             rollbackUntil = clockMs() + 10000
             val change = player.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(type)
@@ -927,8 +969,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
             trackPreferences.choose(command, option, change)
             player.trackSelectionParameters = change.build()
             if (command == QUALITY) {
-                quality = option.override
-                notifyUser("Переход на ${option.label}")
+                notifyUser("Качество · ${option.label}")
             }
         }
         reportGuest("Media3 choice=$command value=${option.description} position=${player.currentPosition} play=$playing")

@@ -16,7 +16,9 @@ internal data class AccountPage(
     val items: List<Film>, val next: String? = null,
     // On FEsubscriptions a prompt to subscribe also describes the missing side menu.
     // An ordinary empty video grid alone says nothing about subscribed channels.
-    val subscriptionInvite: Boolean = false
+    val subscriptionInvite: Boolean = false,
+    // Keep headings in the current account's Home only, never on a saved Film.
+    val homeHeadings: Map<String,String> = emptyMap()
 ) {
     override fun toString() = "AccountPage(count=${items.size}, hasNext=${next != null})"
 }
@@ -530,6 +532,8 @@ private fun JSONObject.emptyPrompt(key: String, feed: AccountFeed?): Boolean {
 
 private class AccountReader(private val feed: AccountFeed?, private val context: CoroutineContext) {
     private val found = linkedMapOf<String,Film>()
+    private val headings = mutableMapOf<String,String>()
+    private var heading = ""
     private var known = false
     private var nudge = false
     private var emptyPrompt = false
@@ -573,7 +577,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
             if (nudge) throw AccountFeedNudge()
         }
         if (!known && cursor == null) throw IOException("Не удалось распознать раздел YouTube")
-        return AccountPage(found.values.toList(), cursor?.takeUnless { it == previous })
+        return AccountPage(found.values.toList(), cursor?.takeUnless { it == previous }, homeHeadings = headings)
     }
 
     private fun continuation(value: String, depth: Int) {
@@ -683,7 +687,8 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                     }
                     if (film != null) {
                         known = true
-                        found.putIfAbsent(film.key, film)
+                        if(found.putIfAbsent(film.key, film) == null && heading.isNotBlank())
+                            headings[film.key] = heading
                     }
                 }
                 in containers -> {
@@ -749,6 +754,13 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                         }
                         if (surface) continuation(node.part("continuation").pageToken(),depth)
                     }
+                    val parentHeading = heading
+                    if(feed == AccountFeed.HOME && shelf) {
+                        heading = node.label("title").ifEmpty { shelfHeader.label("title") }
+                            .ifEmpty { node.part("header","shelfHeaderRenderer").label("title") }
+                            .ifEmpty { node.part("header","richShelfHeaderRenderer").label("title") }
+                            .take(120).trim()
+                    }
                     node.part("content")?.let { scan(it, depth + 1, short, trusted) }
                     node.part("contents")?.let { scan(it, depth + 1, short, trusted) }
                     for (field in listOf("contents","items","continuationItems","sections")) {
@@ -769,6 +781,7 @@ private class AccountReader(private val feed: AccountFeed?, private val context:
                         continuation(node.part("continuation").pageToken(allowReload = true),depth)
                     }
                     inCarousel = outerCarousel
+                    heading = parentHeading
                     if (horizontal) hasRowCursor = outerHasCursor
                 }
             }

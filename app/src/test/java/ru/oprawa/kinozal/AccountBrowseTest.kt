@@ -31,6 +31,19 @@ class AccountBrowseTest {
     private fun read(feed: AccountFeed, root: JSONObject, continuation: String? = null) =
         runBlocking { accountBrowse(feed, continuation) { root } }
 
+    @Test fun homeKeepsTvShelfNamesWithoutLeakingIntoSiblingsOrSearchResults() {
+        fun shelf(heading: String,video: Film) = box("shelfRenderer",
+            box("headerRenderer",box("shelfHeaderRenderer",box("title",text(heading))))
+                .put("content",grid(tile(video.id,"VIDEO",video.title))))
+        val root = tv(grid(shelf("История",nasa),tile(beast.id,"VIDEO",beast.title),
+            shelf("Искусственный интеллект",google),shelf("Повтор",nasa)))
+        val page = read(AccountFeed.HOME,root)
+        assertEquals(listOf(nasa.id,beast.id,google.id),page.items.map { it.id })
+        assertEquals(mapOf(nasa.key to "История",google.key to "Искусственный интеллект"),page.homeHeadings)
+        assertTrue(read(AccountFeed.LATER,root).homeHeadings.isEmpty())
+        assertTrue(parseAccountCollection(root).homeHeadings.isEmpty())
+    }
+
     @Test fun destinationsAreReadOnlyAndNeverSupplyContextOrCredentials() {
         val feeds = mapOf(AccountFeed.HOME to "FEwhat_to_watch", AccountFeed.SUBSCRIPTIONS to "FEsubscriptions",
             AccountFeed.CHANNELS to "FEchannels", AccountFeed.HISTORY to "FEhistory", AccountFeed.LATER to "VLWL",

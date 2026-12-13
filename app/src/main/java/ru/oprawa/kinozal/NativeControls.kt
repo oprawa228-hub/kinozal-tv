@@ -191,6 +191,7 @@ private fun BoxScope.ShortCard(layout: ShortControlLayout, shortScreen: Boolean,
             PLAY -> if (s?.playing != false) "Пауза" else "Воспроизвести"
             LIKE -> if (s?.shortLiked == true) "Убрать отметку" else selected.title
             SAVE -> if (s?.saved == true) "Убрать закладку" else selected.title
+            QUALITY -> s?.videoQuality?.let { "${it.currentLabel} · ${it.modeBadge}" } ?: selected.title
             SPEED -> "Скорость · ${speedLabel(s?.speed ?: 1f)}"
             else -> selected.title
         }
@@ -371,6 +372,7 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
     val color = if (selected) ink else foreground
     val playing = s?.playing != false
     val language = s?.activeLanguage(action)
+    val quality = if (action == QUALITY) s?.videoQuality else null
     val enabled = when (action) {
         CAPTIONS -> language != null && !language.off
         DIM -> s?.dim == true
@@ -386,13 +388,11 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         LIKE -> if (enabled) "Убрать отметку «Нравится»" else action.title
         DIM -> if (enabled) "Светлее" else "Темнее"
         CHAT -> if (enabled) "Скрыть чат" else "Показать чат"
+        QUALITY -> quality?.let { "${action.title}, ${it.status}" } ?: action.title
         else -> if (language != null) "${action.title}, ${language.description}" else action.title
     }
     val label = when (action) {
-        QUALITY -> {
-            val height = s?.height ?: LocalLibrary.current.qualityCap
-            if (height > 0) "${height}p" else "Авто"
-        }
+        QUALITY -> if (s == null) NativeVideoQuality(cap = LocalLibrary.current.qualityCap).modeBadge else ""
         EDGE -> action.title
         SPEED -> {
             val speed = s?.speed ?: LocalLibrary.current.defaultSpeed
@@ -405,6 +405,10 @@ private fun TransportButton(s: NativeSession?, action: NativeAction, selected: B
         .then(accessible).background(if (selected) foreground else Color(0xFF25272B), CircleShape),
         contentAlignment = Alignment.Center) {
         when {
+            !compact && quality != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TransportText(quality.currentLabel,14,color,true)
+                TransportText(quality.modeBadge,10,if (selected) ink else muted,true)
+            }
             !compact && label.isNotEmpty() -> TransportText(label, if(action == SPEED) 12 else 14,color,true)
             action == PLAY && !playing -> Canvas(Modifier.size(21.dp)) {
                 drawPath(Path().apply {
@@ -432,6 +436,7 @@ private fun BoxScope.MoreButtons(s: NativeSession) {
             val text = when (action) {
                 SAVE -> if (s.saved) "Убрать из сохранённых" else action.title
                 LIKE -> if (s.shortLiked) "Убрать отметку" else action.title
+                QUALITY -> "${action.title} · ${s.videoQuality.currentLabel}"
                 DIM -> if (s.dim) "Светлее" else "Темнее"
                 else -> action.title
             }
@@ -443,10 +448,11 @@ private fun BoxScope.MoreButtons(s: NativeSession) {
 @Composable
 internal fun BoxScope.SelectTrack(s: NativeSession, docked: Boolean = false) {
     val languages = s.command == AUDIO || s.command == CAPTIONS
+    val showStatus = languages || s.command == QUALITY
     val enlarged = LocalDensity.current.fontScale > 1.16f
-    val count = if (languages) (if(enlarged) 6 else 7) else 8
+    val count = if (showStatus) (if(enlarged) 6 else 7) else 8
     val rows = visibleTrackRange(s.options.size,s.selection,count)
-    val scrolling = languages && s.options.size > count
+    val scrolling = showStatus && s.options.size > count
     val title = when (s.command) {
         AUDIO -> "Звуковая дорожка"
         CAPTIONS -> "Субтитры"
@@ -454,10 +460,10 @@ internal fun BoxScope.SelectTrack(s: NativeSession, docked: Boolean = false) {
     }
     val pane = if (docked) Modifier.align(Alignment.Center).fillMaxWidth()
         else Modifier.align(Alignment.CenterEnd).padding(end = 36.dp)
-            .width(if (languages) 336.dp else 278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp))
+            .width(if (showStatus) 336.dp else 278.dp).background(Color(0xFA121417),RoundedCornerShape(21.dp))
     Column(pane.padding(17.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start=9.dp,end=8.dp,bottom=if(languages) 0.dp else 9.dp),
+        Row(Modifier.fillMaxWidth().padding(start=9.dp,end=8.dp,bottom=if(showStatus) 0.dp else 9.dp),
             verticalAlignment=Alignment.CenterVertically) {
             TransportText(title,if(languages && enlarged) 18 else 21,bold=true,modifier=Modifier.weight(1f))
             if(scrolling) TransportText("${s.selection+1} / ${s.options.size}",12,muted,
@@ -472,6 +478,8 @@ internal fun BoxScope.SelectTrack(s: NativeSession, docked: Boolean = false) {
                 else -> "Автоматический выбор"
             }
             TransportText(status,13,muted,modifier=Modifier.padding(start=9.dp,end=6.dp,bottom=8.dp),lines=2)
+        } else if (s.command == QUALITY) {
+            TransportText(s.videoQuality.status,13,muted,modifier=Modifier.padding(start=9.dp,end=6.dp,bottom=8.dp),lines=2)
         }
         Box(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(end=if(scrolling) 10.dp else 0.dp),
@@ -511,8 +519,8 @@ private fun TrackChoiceRow(s: NativeSession, index: Int, languages: Boolean, enl
             TransportText(item.label,15,color,true)
             if(item.detail.isNotBlank()) TransportText(item.detail,13,if(focus) ink else muted)
         }
-        if(index == 0 && s.command == QUALITY && item.active && s.height > 0) {
-            TransportText("${s.height}p",14,color,modifier=Modifier.padding(end=8.dp))
+        if(s.command == QUALITY && !item.active && item.label == s.videoQuality.currentLabel) {
+            TransportText("Сейчас",13,if (focus) ink else mint,modifier=Modifier.padding(end=8.dp))
         }
         if(item.active) TransportText("✓",18,if(languages && !focus) mint else color,true,Modifier.padding(start=6.dp))
     }

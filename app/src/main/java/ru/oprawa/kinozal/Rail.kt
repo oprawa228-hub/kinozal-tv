@@ -2,7 +2,6 @@ package ru.oprawa.kinozal
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
@@ -66,7 +65,6 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
             val focus = expanded && index == cursor
             val color = if(focus) Base else if(selected) White else Muted
             Box(Modifier.offset(y=top.dp).height(41.dp).fillMaxWidth(),contentAlignment=Alignment.CenterStart) {
-                if(selected && !expanded) Box(Modifier.padding(start=4.dp).size(3.dp,18.dp).background(White,CircleShape))
                 Row(Modifier.padding(horizontal=13.dp).fillMaxSize().highlight(focus)
                     .background(if(focus) White else if(selected && !expanded) Panel else Color.Transparent, Corner),
                     verticalAlignment=Alignment.CenterVertically) {

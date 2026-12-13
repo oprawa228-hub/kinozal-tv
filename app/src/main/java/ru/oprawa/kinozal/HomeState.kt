@@ -130,6 +130,9 @@ class HomeState(val lib: Library) {
     }
     var accountError by mutableStateOf("")
     val continuations = mutableStateMapOf<String,String>()
+    // Pressing Down on a long last shelf may request ONE page even if the
+    // horizontal selection is far from its end. Never chase the next cursor.
+    internal var requestedHomePage by mutableStateOf<String?>(null)
     internal var pagingFailure by mutableStateOf<String?>(null)
     internal var uploadArchive by mutableStateOf<UploadArchive?>(null)
     var busy by mutableStateOf(false)
@@ -178,6 +181,7 @@ class HomeState(val lib: Library) {
         if(connected) return
         selections.remove("history")
         selections.remove("HOME")
+        shelfPositions.clear()
         // The guest home feed and its reasons depend on recently watched authors.
         online = emptyList()
         slate = emptyList()
@@ -199,9 +203,26 @@ class HomeState(val lib: Library) {
             }
         }
     }
-    private val discoveredRows by derivedStateOf { withDiscovery(baseRows,discovery) }
-    fun picks(): List<Film> = discoveredRows
+    internal var homeHeadings by mutableStateOf<Map<String,String>>(emptyMap())
+    internal val shelfPositions = mutableStateMapOf<String,Selection>()
+    // Some TV cards carry the author's name but no channel endpoint. Only use
+    // a verified public byline for the exact video when it becomes available.
+    private val resolvedOwners by derivedStateOf(structuralEqualityPolicy()) {
+        baseRows.take(24).mapNotNull {
+            if(it.kind == Kind.VIDEO && it.channelId.isBlank()) metadata[it.key]?.channel() else null
+        }.distinctBy { it.id }
+    }
+    internal val homeFeed by derivedStateOf {
+        homeShelves(withDiscovery(baseRows,discovery) + resolvedOwners,homeHeadings)
+    }
+    fun picks(): List<Film> = homeFeed.items
     fun homeRows(): List<Film> = baseRows
+    internal fun pickHome(at: HomePosition) {
+        val row = homeFeed.rows.getOrNull(at.row) ?: return
+        val item = row.cards.getOrNull(at.column) ?: return
+        shelfPositions[row.key] = Selection(item.key,at.column)
+        selections["HOME"] = Selection(item.key,homeFeed.index(at))
+    }
     fun grid(): List<Film> = when(page) {
         Page.LIBRARY -> if(connected) fetched[group].orEmpty() else lib.list(group)
         Page.SUBS, Page.COLLECTION -> if(inChannel) channelScreen.active?.items.orEmpty().let {
@@ -301,7 +322,10 @@ class HomeState(val lib: Library) {
             Area.HERO,Area.MORE -> when(key) {
                 Remote.LEFT  -> if(area == Area.MORE) area = Area.HERO else showMenu()
                 Remote.RIGHT -> if(!hasHero) showMenu() else if(area == Area.HERO) area = Area.MORE
-                Remote.DOWN -> if(items.isNotEmpty()) area = Area.WALL
+                Remote.DOWN -> if(items.isNotEmpty()) {
+                    pickHome(homeFeed.position(at))
+                    area = Area.WALL
+                }
                 Remote.OK, Remote.HOLD -> if(!hasHero && connected && !busy) retry++ else if(!hasHero) showMenu() else if(key == Remote.HOLD || area == Area.MORE) popup = Popup(detailed(featuredFilm)) else play(detailed(featuredFilm))
                 Remote.BACK -> if(area == Area.MORE) area = Area.HERO else exit()
                 else -> Unit
@@ -366,14 +390,30 @@ class HomeState(val lib: Library) {
                     else -> Unit
                 }
             }
-            Area.WALL, Area.GRID -> {
-                val wall = area == Area.WALL
+            Area.WALL -> {
+                val here = homeFeed.position(at)
+                when(key) {
+                    Remote.BACK -> area = Area.HERO
+                    Remote.OK -> if(current != null) play(current) else if(failure || feedFailed) retry++
+                    Remote.HOLD -> if(current != null) popup = Popup(current)
+                    Remote.LEFT,Remote.RIGHT,Remote.DOWN,Remote.UP -> {
+                        val next = homeFeed.move(here,key,shelfPositions)
+                        when {
+                            next == null -> if(key == Remote.LEFT) showMenu() else area = Area.HERO
+                            next == here && pagingFailure == group && key in listOf(Remote.DOWN,Remote.RIGHT) ->
+                                pagingFailure = null
+                            next == here && key == Remote.DOWN && connected -> requestedHomePage = continuations[group]
+                            else -> pickHome(next)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            Area.GRID -> {
                 val wide = page in listOf(Page.TEST, Page.SHORTS)
-                val columns = if(wall || wide) 3 else 2
+                val columns = if(wide) 3 else 2
                 when {
-                    key == Remote.BACK -> area = when { wall -> Area.HERO; wide -> { showMenu(); Area.MENU }; else -> Area.LIST }
-                    key == Remote.LEFT && at%columns == 0 -> if(wall || wide) showMenu() else area = Area.LIST
-                    wall && key == Remote.UP && at<3 -> area = Area.HERO
+                    key == Remote.BACK || key == Remote.LEFT && at%columns == 0 -> if(wide) showMenu() else area = Area.LIST
                     pagingFailure == group && key == Remote.DOWN && at + columns >= items.size ->
                         pagingFailure = null
                     inChannel && channelScreen.failedMore && (if(oldest) key == Remote.UP && at < 2 else key == Remote.DOWN && at + 2 >= items.size) -> {

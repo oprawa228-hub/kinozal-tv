@@ -30,6 +30,30 @@ internal data class NativeOption(
 
 internal fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0").replace('.', ',') + "×"
 
+// A selected rendition may be several buffered seconds ahead of the visible frame.
+internal data class NativeVideoQuality(val current: Int = 0, val manual: Int = 0, val cap: Int = 0) {
+    val currentLabel get() = if (current > 0) "${current}p" else "…"
+    val modeBadge get() = when {
+        manual > 0 && current != manual -> "→ ${manual}p"
+        manual > 0 -> "Вручную"
+        cap > 0 -> "до ${cap}p"
+        else -> "Авто"
+    }
+    val status get(): String {
+        val mode = when {
+            manual > 0 -> "Выбрано ${manual}p"
+            cap > 0 -> "Авто до ${cap}p"
+            else -> "Авто"
+        }
+        return if (current > 0) "Сейчас $currentLabel · $mode" else mode
+    }
+
+    fun withOutput(frameHeight: Int, videoHeight: Int): NativeVideoQuality {
+        val height = if (frameHeight > 0) frameHeight else videoHeight.coerceAtLeast(0)
+        return if (height == current) this else copy(current = height)
+    }
+}
+
 internal data class NativeLanguageTrack(
     val tag: String? = null,
     val label: String? = null,
