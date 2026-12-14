@@ -1,6 +1,5 @@
 package ru.oprawa.kinozal
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -13,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
@@ -140,7 +138,7 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
     Row(Modifier.fillMaxSize().background(Base).padding(48.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(48.dp)) {
         Column(Modifier.width(310.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
-            Image(painterResource(R.drawable.mark),null,Modifier.size(72.dp))
+            TubeMark(72.dp)
             Label("OprawaTube",35,bold=true)
             Label("Android TV   ·   oprawa228-hub",16,Muted)
             Label(BuildConfig.VERSION_NAME+"  ("+BuildConfig.VERSION_CODE+")",16)
@@ -151,9 +149,9 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Label("Что нового",25,bold=true)
             listOf(
+                "Preview 20" to "У OprawaTube новый значок. Ищите белый знак воспроизведения на красной плитке.",
                 "Preview 19" to "Луна в плеере оставляет звук и гасит картинку. ОК или Назад вернёт изображение.",
-                "Preview 18" to "На главной появились темы и каналы. В плеере нажмите ↓ под лентой, чтобы увидеть больше видео.",
-                "Preview 17" to "Следующий Short загружается заранее. Пустые подписки и история получили свои подсказки."
+                "Preview 18" to "На главной появились темы и каналы. В плеере нажмите ↓ под лентой, чтобы увидеть больше видео."
             ).forEach { (version,note) ->
                 Spacer(Modifier.height(4.dp))
                 Label(version,16,SettingsMint,true)

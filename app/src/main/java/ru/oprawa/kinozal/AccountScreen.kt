@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -128,7 +127,7 @@ internal fun AccountScreen(
         horizontalArrangement = Arrangement.spacedBy(46.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(painterResource(R.drawable.mark), null, Modifier.size(29.dp))
+                TubeMark(29.dp)
                 Label("OprawaTube", 18, bold = true)
             }
             Spacer(Modifier.height(23.dp))
@@ -249,7 +248,7 @@ private fun AccountDevices(connected: Boolean) {
         Box(Modifier.offset(y = 16.dp).size(222.dp, 136.dp)
             .background(Brush.linearGradient(listOf(Color(0xff333846), Base)), screen)
             .border(3.dp, line, screen), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.mark), null, Modifier.size(62.dp))
+            TubeMark(62.dp)
         }
         Box(Modifier.align(Alignment.BottomEnd).size(76.dp, 139.dp)
             .background(Base, screen).border(3.dp, White, screen), contentAlignment = Alignment.Center) {

@@ -13,7 +13,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import ru.oprawa.kinozal.Setting.*
@@ -250,7 +249,7 @@ private fun BoxScope.AnimatedExample(lib: Library,item: Setting,option: Int,valu
                 }
                 ABOUT,UPDATE -> Column(Modifier.align(Alignment.BottomStart).padding(22.dp),
                     verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                    Image(painterResource(R.drawable.mark),null,Modifier.size(45.dp))
+                    TubeMark(45.dp)
                     Label("OprawaTube",25,bold=true)
                     Label("GitHub Releases   ·   "+BuildConfig.VERSION_NAME,15)
                 }

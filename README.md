@@ -1,12 +1,16 @@
-<img src="docs/brand/OprawaTube.svg" width="400" alt="OprawaTube">
+<img src="app/src/main/res/drawable-xxxhdpi/banner.png" width="320" alt="OprawaTube">
 
 # OprawaTube для Android TV
 
-[Скачать APK · 0.4.0 Preview 19](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.19/OprawaTube-0.4.0-preview.19.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
+[Скачать APK · 0.4.0 Preview 20](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.20/OprawaTube-0.4.0-preview.20.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
 
 Независимый русскоязычный клиент для просмотра общедоступных видео YouTube с пульта. Интерфейс написан на Kotlin и Compose for TV. Видео и прямые эфиры воспроизводит встроенный Media3 ExoPlayer. Для работы не нужны браузер, отдельное приложение YouTube или ключ API.
 
 **«Кинозал» теперь называется OprawaTube.** Устанавливайте поверх предыдущей версии. Пакет, ключ подписи и адрес репозитория сохранены. Файл KinozalTV в том же выпуске оставлен для встроенного обновления ранних версий. Содержимое обоих APK совпадает.
+
+## Новый значок · Preview 20
+
+Ищите OprawaTube по белому знаку воспроизведения на красной плитке. Значок приложения и широкий баннер для Android TV и Google TV оформлены в стиле «Силуэты». В списке приложений и для экранного диктора сохранилось название OprawaTube.
 
 ## Подкасты с чёрным экраном · Preview 19
 
