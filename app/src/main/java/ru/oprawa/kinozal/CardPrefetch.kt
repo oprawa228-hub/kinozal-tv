@@ -28,13 +28,18 @@ internal fun previewSlots(items: List<Film>, first: Int, visible: Int, ahead: In
 private val previewImages = Semaphore(2)
 private val previewBylines = Semaphore(1)
 
-private suspend fun prepareImage(film: Film) {
+// Match the decode used by the next two UHD cards. More distant cards keep the
+// smaller tier, leaving space in the existing LRU for the currently visible shelf.
+internal fun prefetchFullPoster(uhd: Boolean, kind: Kind, distance: Int, cacheBytes: Int) =
+    uhd && kind != Kind.CHANNEL && distance in 0..1 && cacheBytes >= (24 shl 20)
+
+private suspend fun prepareImage(film: Film, full: Boolean = false) {
     val request = posterRequest(film) ?: return
-    if(PosterStore.cached(request) != null) return
+    if(PosterStore.cached(request, full) != null) return
     previewImages.withPermit {
         currentCoroutineContext().ensureActive()
-        if(PosterStore.cached(request) == null) {
-            val bitmap = PosterStore.load(request,large=false)
+        if(PosterStore.cached(request, full) == null) {
+            val bitmap = PosterStore.load(request, large = full)
             if(BuildConfig.DEBUG && bitmap != null) report("prefetch " +
                 if(film.kind == Kind.CHANNEL) "avatar" else "poster")
         }
@@ -44,10 +49,13 @@ private suspend fun prepareImage(film: Film) {
 @Composable
 internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible: Int, ahead: Int) {
     val slots = remember(items,first,visible,ahead) { previewSlots(items,first,visible,ahead) }
-    for(slot in slots) key(h,slot.film.key) {
+    val uhd = LocalUhdCatalog.current
+    for((index, slot) in slots.withIndex()) key(h,slot.film.key) {
         val film = slot.film
         val queued = remember { slot.ahead }
-        if(queued) LaunchedEffect(film) {
+        // A queued card that just entered the viewport keeps its in-flight decode.
+        val full = prefetchFullPoster(uhd, film.kind, (index - visible).coerceAtLeast(0), PosterStore.budget)
+        if(queued) LaunchedEffect(film, full) {
             delay(150)
             if(film.kind != Kind.CHANNEL) launch {
                 var poster = h.detailed(film).portrait()
@@ -58,7 +66,7 @@ internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible:
                 }
                 if(poster.thumb.isNotBlank()) prepareImage(poster)
             }
-            prepareImage(film)
+            prepareImage(film, full)
         }
     }
 }

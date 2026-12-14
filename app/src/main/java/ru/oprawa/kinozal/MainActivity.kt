@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
                     val scale = uhd?.densityScale(catalogScene(film != null, shorts, active.area)) ?: 1f
                     CompositionLocalProvider(LocalLibrary provides library,
                         LocalTvAccount provides tv,
+                        LocalUhdCatalog provides (scale == 2f),
                         LocalDensity provides Density(density.density * scale, density.fontScale * textScale)) {
                         fun close() { channelPanel = null; guide = false; current = null }
                         fun showChannel(owner: Film) {

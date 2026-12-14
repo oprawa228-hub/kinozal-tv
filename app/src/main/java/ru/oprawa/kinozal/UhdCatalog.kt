@@ -17,6 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 
+internal val LocalUhdCatalog = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 private const val WIDTH = 3840
 private const val HEIGHT = 2160
 
@@ -118,11 +120,22 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
         compose.layout(0, 0, WIDTH, HEIGHT)
     }
 
+    // A scroll dirties many Compose nodes before one traversal. A single explicit
+    // invalidation is enough to re-record this parent for that frame.
+    private var parentDirty = false
+    override fun dispatchDraw(canvas: Canvas) {
+        parentDirty = false
+        super.dispatchDraw(canvas)
+    }
+
     override fun onDescendantInvalidated(child: View, target: View) {
         super.onDescendantInvalidated(child, target)
         // The parent display list does not contain Compose while drawing to the second
         // surface. Request one new frame only when that tree actually changes.
-        if (active && child === compose) invalidate()
+        if (active && child === compose && !parentDirty) {
+            parentDirty = true
+            invalidate()
+        }
     }
 
     private fun canRender() = active && ready && !disabled && isAttachedToWindow &&

@@ -120,10 +120,12 @@ fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, ba
             if (bitmap != null) value = bitmap
         }.value
     }
-    Box(modifier.background(backdrop),contentAlignment=Alignment.Center) {
+    val letterbox = image != null && film.short && image.width < image.height
+    val showBackdrop = image == null || image.hasAlpha() || letterbox
+    Box(if (showBackdrop) modifier.background(backdrop) else modifier,contentAlignment=Alignment.Center) {
         val content = image
         if (content != null) {
-            val scale = if (film.short && content.width < content.height) ContentScale.Fit else ContentScale.Crop
+            val scale = if (letterbox) ContentScale.Fit else ContentScale.Crop
             Image(remember(content) { content.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = scale,
                 filterQuality = FilterQuality.High)
         } else if (film.kind == Kind.CHANNEL) Label(film.title.take(1).uppercase(),14,bold=true)

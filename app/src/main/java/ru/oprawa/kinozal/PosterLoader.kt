@@ -116,7 +116,7 @@ internal object PosterStore {
     // When a small card is sampled, retain its compressed source for a later full-size cover.
     // The full-size entry replaces it under the same key. Both parts count toward the budget.
     private class Entry(val image: Bitmap, val original: ByteArray? = null)
-    private val budget = (Runtime.getRuntime().maxMemory() / 6).coerceIn(8L shl 20, 28L shl 20).toInt()
+    internal val budget = (Runtime.getRuntime().maxMemory() / 6).coerceIn(8L shl 20, 28L shl 20).toInt()
     private val cache = object : LruCache<String, Entry>(budget) {
         override fun sizeOf(key: String, value: Entry) = value.image.allocationByteCount + (value.original?.size ?: 0)
     }

@@ -4,6 +4,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -36,11 +38,16 @@ internal fun Modifier.slideWithRail(edge: State<Dp>) = graphicsLayer {
 
 // Apply outside the moving layer so the falloff stays at the screen edge.
 internal fun Modifier.shelfEdge(edge: State<Dp>) = drawWithCache {
+    val width = minOf(size.width, 112.dp.toPx())
+    val start = size.width - width
     val fade = Brush.horizontalGradient(listOf(Color.Transparent, Base),
-        startX = size.width - 112.dp.toPx(), endX = size.width)
+        startX = start, endX = size.width)
+    val origin = Offset(start, 0f)
+    val strip = Size(width, size.height)
     onDrawWithContent {
         drawContent()
         val amount = railExpansion(edge.value)
-        if (amount > 0f) drawRect(fade, alpha = amount)
+        // The rest of the shelf is fully transparent in the gradient.
+        if (amount > 0f) drawRect(fade, topLeft = origin, size = strip, alpha = amount)
     }
 }

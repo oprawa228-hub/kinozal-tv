@@ -11,6 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.layout
@@ -245,12 +248,21 @@ private fun Hero(h:HomeState, edge:State<Dp>) {
     val duration = h.lib.duration(f)
     val pos = h.lib.start(f)
     val resume = pos > 0 && duration > pos
+    val uhd = LocalUhdCatalog.current
+    // Keep the 4K artwork and both static gradients in one retained render layer.
+    // The moving rail, dimmer, controls, clock and live focus stay outside the layer.
+    val artwork = if (uhd) Modifier.graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+    } else Modifier
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(348.dp).drawWithContent {
-            drawContent()
-            val shade = railExpansion(edge.value) * .28f
-            if (shade > 0f) drawRect(Base, alpha = shade)
-        }) {
+            val reveal = railExpansion(edge.value)
+            val hidden = if (uhd) CatalogListWidth.toPx() * reveal else 0f
+            clipRect(left = hidden) {
+                this@drawWithContent.drawContent()
+                if (reveal > 0f) drawRect(Base, alpha = reveal * .28f)
+            }
+        }.then(artwork)) {
             Poster(f,Modifier.matchParentSize(),true)
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 0f to Base,.38f to Base.copy(.92f),.76f to Base.copy(.45f),1f to Base.copy(.28f))))

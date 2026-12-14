@@ -66,7 +66,11 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
     val showLabels = expanded || edge != null
     val labels = if (edge == null) Modifier else Modifier
         .then(if (expanded) Modifier else Modifier.clearAndSetSemantics {})
-        .graphicsLayer { alpha = railLabelAlpha(railExpansion(edge.value)) }
+        .graphicsLayer {
+            // A label is one text run, so fading it requires no intermediate texture.
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+            alpha = railLabelAlpha(railExpansion(edge.value))
+        }
     val reveal = if (edge == null) Modifier else Modifier.drawWithContent {
         clipRect(right = edge.value.toPx()) { this@drawWithContent.drawContent() }
     }
