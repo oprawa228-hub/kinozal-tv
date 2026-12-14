@@ -60,7 +60,7 @@ internal fun TubePlayer(
                 recoveryPosition = null
                 load(preferred,BroadcastIntent.CHECK_ARCHIVE)
             },
-            recommendationsVisible = recommendationsVisible, openChannel = openChannel,
+            recommendationsVisible = recommendationsVisible, openChannel = openChannel.takeUnless { library.isolatedLesson },
             onPlaying=onPlaying, guide = guide, preview=preview, shortHome=shortHome,
             warm=warm, nextShort=nextShort, switchTime=switchTime)
     } else {
@@ -97,7 +97,7 @@ internal fun TubePlayer(
                 val result = withTimeoutOrNull(25000) {
                     val key = ShortSourceKey(film.id,route,library.qualityCap,audio)
                     val prepared = if(film.short && retry == 0) warm?.take(key,start) else null
-                    if(prepared != null && !library.signedIn) report("Shorts hit id=${film.id}")
+                    if(prepared != null && !library.signedIn && !library.isolatedLesson) report("Shorts hit id=${film.id}")
                     val card = if (intent == BroadcastIntent.REPLAY || intent == BroadcastIntent.CHECK_ARCHIVE)
                         film.copy(live = false, replay = true, scheduledAt = 0, short = false)
                     else film
@@ -114,7 +114,7 @@ internal fun TubePlayer(
                         recoveryPosition = null
                         return@LaunchedEffect
                     }
-                    if(!library.signedIn) report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
+                    if(!library.signedIn && !library.isolatedLesson) report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
                     resolved = result
                 } else failed(null,"YouTube не ответил вовремя")
             } catch (e: CancellationException) { throw e }
@@ -126,7 +126,7 @@ internal fun TubePlayer(
                 intent = BroadcastIntent.LIVE
                 interruptions = 0
                 recoveryPosition = null
-                if (!library.signedIn) report("Tube upcoming id=${film.id} hasDate=${e.at > 0}")
+                if (!library.signedIn && !library.isolatedLesson) report("Tube upcoming id=${film.id} hasDate=${e.at > 0}")
             }
             catch (e: Throwable) {
                 if (e is VirtualMachineError || e is ThreadDeath) throw e
@@ -140,7 +140,7 @@ internal fun TubePlayer(
                     return@LaunchedEffect
                 }
                 val reason = tubeFailure(e,Build.VERSION.SDK_INT)
-                if(!library.signedIn) report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
+                if(!library.signedIn && !library.isolatedLesson) report("Tube unavailable id=${film.id} cause=${e.javaClass.simpleName} reason=$reason")
                 failed(e, if (intent == BroadcastIntent.LIVE && (e is NoTubeStream || reason == "Это видео сейчас недоступно"))
                     "Прямой эфир сейчас недоступен" else reason)
             } finally { if (attempt == retry) checking = false }

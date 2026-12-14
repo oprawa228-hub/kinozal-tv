@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**[Скачать APK · 0.4.0 Preview 26](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.26/OprawaTube-0.4.0-preview.26.apk)**　 · 　[Обзор в MP4 · 0:32](https://github.com/oprawa228-hub/kinozal-tv/raw/refs/heads/main/docs/showcase/obzor.mp4)　 · 　[Руководство](GUIDE.md)　 · 　[Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)
+**[Скачать APK · 0.4.0 Preview 27](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.27/OprawaTube-0.4.0-preview.27.apk)**　 · 　[Обзор в MP4 · 0:32](https://github.com/oprawa228-hub/kinozal-tv/raw/refs/heads/main/docs/showcase/obzor.mp4)　 · 　[Руководство](GUIDE.md)　 · 　[Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)
 
 </div>
 
@@ -10,7 +10,7 @@
 
 Независимый русскоязычный клиент YouTube для **Android TV 8.0 и новее** и **Google TV**. Найдите ролик голосом, откройте ответы на комментарий, вернитесь к пропущенному моменту эфира или включите подкаст с чёрным экраном. Для просмотра общедоступных видео можно начать без входа.
 
-**Новое в Preview 26** · Выберите видеоразбор для гитары или баса в [Oprawa Tabs](https://github.com/oprawa228-hub/oprawa-tabs/releases). Ролик откроется в приложении «Оправа Туб». Замедлите сложную партию, повторите фрагмент и вернитесь к списку разборов кнопкой «Назад». Для этого обновите оба приложения.
+**Новое в Preview 27** · Видеоразборы из [Oprawa Tabs](https://github.com/oprawa228-hub/oprawa-tabs/releases) открываются в гостевом окне без входа в аккаунт и записи истории. Нажмите OK для полного экрана или ↓ для управления в окне. «Назад» вернёт к окну, затем в Tabs. [Как это работает](GUIDE.md#разборы-из-oprawa-tabs).
 
 ## Обзор
 
@@ -47,7 +47,7 @@
 
 ## Установка
 
-1. [Скачайте Оправа Туб для телевизора](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.26/OprawaTube-0.4.0-preview.26.apk) и перенесите APK на телевизор или приставку.
+1. [Скачайте Оправа Туб для телевизора](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.27/OprawaTube-0.4.0-preview.27.apk) и перенесите APK на телевизор или приставку.
 2. Откройте APK через файловый менеджер и подтвердите установку в Android.
 3. Откройте «Оправа Туб». Следующий выпуск можно проверить в **Настройки → Дополнительно → Обновление**.
 

@@ -1,6 +1,7 @@
 package ru.oprawa.kinozal
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.*
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -113,7 +114,16 @@ internal class ChatPreferences(private val flag: (String, Boolean) -> Boolean) {
     }
 }
 
-class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = false) {
+class Library private constructor(val profile: Int, val signedIn: Boolean, val prefs: SharedPreferences,
+                                  internal val hasLegacyProfiles: Boolean) {
+    constructor(context: Context, profile: Int = 0, signedIn: Boolean = false) : this(
+        profile, signedIn, context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE),
+        !signedIn && (profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty())
+    )
+    internal companion object {
+        fun lesson() = Library(-1, false, LessonDefaults, false)
+    }
+    internal val isolatedLesson get() = prefs === LessonDefaults
     internal val searchSession = SearchSession()
     private val owner = SearchOwner(profile,signedIn,channelLifetime.current)
     private val homes = java.util.WeakHashMap<HomeState,Unit>()
@@ -124,13 +134,12 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
         searchSession.clear()
         homes.keys.toList().forEach { it.fields.clear() }
     }
-    internal val hasLegacyProfiles = !signedIn && (profile != 0 || context.getSharedPreferences("profile-1", Context.MODE_PRIVATE).all.isNotEmpty())
     internal val access get() = ProviderAccess(flag("wikimediaIndex",false))
-    val prefs = context.getSharedPreferences("profile-$profile", Context.MODE_PRIVATE)
     var revision by mutableIntStateOf(0)
         private set
     fun refreshSettings() { revision++ }
     fun flag(key: String, default: Boolean = true): Boolean {
+        if (isolatedLesson && (key == "record" || key == "resume" || key == SAVE_KEY)) return false
         if (signedIn && (key == "record" || key == SAVE_KEY)) return false
         if ((key == "youtubeHistory" || key == "youtubeSearch") &&
             (!signedIn || owner.channel != channelLifetime.current)) return false
@@ -176,10 +185,10 @@ class Library(context: Context, val profile: Int = 0, val signedIn: Boolean = fa
     private val cache = mutableStateMapOf<String,List<Film>>()
     private var clearingViews = false
     // Apply the same media policy to every profile, without rewriting stored data on read.
-    fun list(key: String): List<Film> = if (signedIn) emptyList() else cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
+    fun list(key: String): List<Film> = if (signedIn || isolatedLesson) emptyList() else cache[key] ?: decodeFilms(prefs.getString(key,"[]") ?: "[]", playerChecks)
         .also { cache[key] = it }
     fun replace(key: String, films: List<Film>) {
-        if (signedIn || clearingViews && (key == "history" || key == "feed.v3")) return
+        if (signedIn || isolatedLesson || clearingViews && (key == "history" || key == "feed.v3")) return
         val unique = (if (BuildConfig.DEBUG) films else films.filter { it.youtube }).distinctBy { it.key }
         prefs.edit().putString(key,encodeFilms(unique)).apply()
         cache[key] = unique

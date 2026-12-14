@@ -32,7 +32,7 @@ enum class Remote { LEFT, RIGHT, UP, DOWN, OK, HOLD, BACK, PLAY, PAUSE, TOGGLE }
 internal fun catalogScene(playing: Boolean, shorts: Boolean, area: Area) =
     !playing && !shorts && area != Area.SEARCH && area != Area.FIND && area != Area.WITHIN
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     internal val night = NightScreen()
     internal val inputs = mutableListOf<InputTarget>()
     var webKeys = false
@@ -75,16 +75,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val lesson = if (intent.action == PLAY_TAB) {
-            tabLesson(callingPackage, intent.dataString, intent.getStringExtra("title"),
-                intent.getStringExtra("author")) ?: run { finish(); return }
-        } else null
         // Keep the window's normal dispatch chain for IME, accessibility and system keys.
         val next = checkNotNull(window.callback)
         window.callback = object : android.view.Window.Callback by next {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
                 handleRemote(event) || next.dispatchKeyEvent(event)
         }
+        // Never bootstrap a profile, sign-in or a catalogue for a Tabs request.
+        if (this is TabLessonActivity) {
+            showLesson { stopSeeking(); if (!night.wake()) route(Remote.BACK) }
+            return
+        }
+        if (lessonAction(intent.action)) { finish(); return }
         val account = getSharedPreferences("selected", MODE_PRIVATE)
         val tv = TvAccount(this)
         lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
                         account.edit().putInt("profile",index).apply()
                         profile = index
                     }
-                    var current by remember { mutableStateOf<Film?>(lesson) }
+                    var current by remember { mutableStateOf<Film?>(null) }
                     var guide by remember { mutableStateOf(false) }
                     val home = rememberSearchHome(library)
                     val film = current
@@ -119,10 +121,6 @@ class MainActivity : ComponentActivity() {
                         LocalUhdCatalog provides (scale == 2f),
                         LocalDensity provides Density(density.density * scale, density.fontScale * textScale)) {
                         fun close() {
-                            if (lesson != null) {
-                                finish()
-                                return
-                            }
                             channelPanel = null
                             guide = false
                             current = null

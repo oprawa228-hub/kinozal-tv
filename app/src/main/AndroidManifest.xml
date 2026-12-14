@@ -16,8 +16,12 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
+        </activity>
+        <activity android:name=".TabLessonActivity" android:exported="true" android:process=":tabs"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="ru.oprawa.kinozal.PLAY_TAB"/>
+                <action android:name="ru.oprawa.kinozal.PLAY_TAB_GUEST"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="https" android:host="www.youtube.com" android:path="/watch"/>
             </intent-filter>

@@ -1,6 +1,8 @@
 package ru.oprawa.kinozal
 
 internal const val PLAY_TAB = "ru.oprawa.kinozal.PLAY_TAB"
+internal const val PLAY_TAB_GUEST = "ru.oprawa.kinozal.PLAY_TAB_GUEST"
+internal fun lessonAction(action: String?) = action == PLAY_TAB_GUEST || action == PLAY_TAB
 private const val WATCH = "https://www.youtube.com/watch?v="
 
 /** Tabs starts this activity for result so Android supplies the caller's package.

@@ -195,8 +195,18 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         }
         close()
     }
+    if (host is TabLessonActivity) {
+        val available = session.panel == NativePanel.HIDDEN && session.error == null && !session.ended
+        DisposableEffect(host,session,available) {
+            host.canExpand = available
+            onDispose { host.canExpand = false }
+        }
+    }
     if(!preview) PlayerRemoteHandler(if (hasChat && chat.focused) null else session, pause = { session.suspendPlayback() }) { key ->
         when {
+            host is TabLessonActivity && host.expandOnOk(key) -> Unit
+            host is TabLessonActivity && key == Remote.DOWN && host.canExpand && !host.expanded ->
+                session.handle(Remote.OK,::leavePlayer,guide)
             key == Remote.OK && session.buttonTarget == NIGHT && session.error == null && !session.ended -> {
                 session.panel = NativePanel.HIDDEN
                 session.command = PLAY
@@ -294,7 +304,7 @@ internal class NativeSession(context: Context, val film: Film, private val libra
     private val switchTime: Long = 0L, private val buffer: ShortBuffer? = null) : Player.Listener, PlayerInput {
     // A late pause or release after sign-out must never write an account video to the guest library.
     private var accountPlayback = library.signedIn
-    private val guest get() = !accountPlayback && !library.signedIn
+    private val guest get() = !accountPlayback && !library.signedIn && !library.isolatedLesson
 
     fun protectAccountPlayback() {
         if (accountPlayback) return
