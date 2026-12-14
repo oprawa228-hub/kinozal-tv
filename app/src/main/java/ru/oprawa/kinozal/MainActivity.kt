@@ -75,6 +75,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val lesson = if (intent.action == PLAY_TAB) {
+            tabLesson(callingPackage, intent.dataString, intent.getStringExtra("title"),
+                intent.getStringExtra("author")) ?: run { finish(); return }
+        } else null
         // Keep the window's normal dispatch chain for IME, accessibility and system keys.
         val next = checkNotNull(window.callback)
         window.callback = object : android.view.Window.Callback by next {
@@ -99,7 +103,7 @@ class MainActivity : ComponentActivity() {
                         account.edit().putInt("profile",index).apply()
                         profile = index
                     }
-                    var current by remember { mutableStateOf<Film?>(null) }
+                    var current by remember { mutableStateOf<Film?>(lesson) }
                     var guide by remember { mutableStateOf(false) }
                     val home = rememberSearchHome(library)
                     val film = current
@@ -114,7 +118,15 @@ class MainActivity : ComponentActivity() {
                         LocalTvAccount provides tv,
                         LocalUhdCatalog provides (scale == 2f),
                         LocalDensity provides Density(density.density * scale, density.fontScale * textScale)) {
-                        fun close() { channelPanel = null; guide = false; current = null }
+                        fun close() {
+                            if (lesson != null) {
+                                finish()
+                                return
+                            }
+                            channelPanel = null
+                            guide = false
+                            current = null
+                        }
                         fun showChannel(owner: Film) {
                             if (owner.kind != Kind.CHANNEL || !Resource(owner.kind,owner.id).valid) return
                             guide = false

@@ -2,11 +2,17 @@
 
 # OprawaTube для Android TV
 
-[Скачать APK · 0.4.0 Preview 25](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.25/OprawaTube-0.4.0-preview.25.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
+[Скачать APK · 0.4.0 Preview 26](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.26/OprawaTube-0.4.0-preview.26.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
 
 Независимый русскоязычный клиент для просмотра общедоступных видео YouTube с пульта. Интерфейс написан на Kotlin и Compose for TV. Видео и прямые эфиры воспроизводит встроенный Media3 ExoPlayer. Для работы не нужны браузер, отдельное приложение YouTube или ключ API.
 
 **«Кинозал» теперь называется OprawaTube.** Устанавливайте поверх предыдущей версии. Пакет, ключ подписи и адрес репозитория сохранены. Файл KinozalTV в том же выпуске оставлен для встроенного обновления ранних версий. Содержимое обоих APK совпадает.
+
+## Видеоразборы из Oprawa Tabs · Preview 26
+
+Выберите в [Oprawa Tabs](https://github.com/oprawa228-hub/oprawa-tabs/releases) видео с гитарной или басовой партией. Ролик откроется сразу в плеере OprawaTube. Для тренировки можно снизить скорость или вернуться к сложному фрагменту. Закройте панель управления и нажмите «Назад», чтобы вернуться к списку разборов в Tabs.
+
+Для перехода обновите оба приложения. Обычные ссылки YouTube продолжают открываться как прежде. Доступность каждого видео зависит от YouTube и сети.
 
 ## Переход к первому ряду в 4K · Preview 25
 
