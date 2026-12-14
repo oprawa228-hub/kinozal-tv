@@ -2,11 +2,15 @@
 
 # OprawaTube для Android TV
 
-[Скачать APK · 0.4.0 Preview 22](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.22/OprawaTube-0.4.0-preview.22.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
+[Скачать APK · 0.4.0 Preview 23](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.23/OprawaTube-0.4.0-preview.23.apk)  ·  [Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)  ·  [Сообщить о проблеме](https://github.com/oprawa228-hub/kinozal-tv/issues)
 
 Независимый русскоязычный клиент для просмотра общедоступных видео YouTube с пульта. Интерфейс написан на Kotlin и Compose for TV. Видео и прямые эфиры воспроизводит встроенный Media3 ExoPlayer. Для работы не нужны браузер, отдельное приложение YouTube или ключ API.
 
 **«Кинозал» теперь называется OprawaTube.** Устанавливайте поверх предыдущей версии. Пакет, ключ подписи и адрес репозитория сохранены. Файл KinozalTV в том же выпуске оставлен для встроенного обновления ранних версий. Содержимое обоих APK совпадает.
+
+## Возврат к каталогу в 4K · Preview 23
+
+На Google TV Streamer каталог иногда оставался чёрным до нажатия стрелки. При запуске и возврате в приложение OprawaTube теперь несколько раз перерисовывает интерфейс в течение первой секунды. Когда окно скрыто, повторы прекращаются.
 
 ## Главная в 4K на Google TV Streamer · Preview 22
 
