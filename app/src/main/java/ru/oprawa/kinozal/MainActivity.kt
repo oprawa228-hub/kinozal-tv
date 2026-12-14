@@ -7,7 +7,6 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +29,9 @@ fun stamp(ms: Long): String {
 internal val LocalLibrary = staticCompositionLocalOf<Library> { error("Missing profile") }
 
 enum class Remote { LEFT, RIGHT, UP, DOWN, OK, HOLD, BACK, PLAY, PAUSE, TOGGLE }
+internal fun catalogScene(playing: Boolean, shorts: Boolean, area: Area) =
+    !playing && !shorts && area != Area.SEARCH && area != Area.FIND && area != Area.WITHIN
+
 class MainActivity : ComponentActivity() {
     internal val night = NightScreen()
     internal val inputs = mutableListOf<InputTarget>()
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
             if(event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) tv.close()
         })
-        setContent {
+        setCatalogContent { uhd ->
             MaterialTheme {
                 var profile by remember { mutableIntStateOf(account.getInt("profile",0)) }
                 val channelGeneration by tv.version.collectAsState()
@@ -97,17 +99,20 @@ class MainActivity : ComponentActivity() {
                         account.edit().putInt("profile",index).apply()
                         profile = index
                     }
+                    var current by remember { mutableStateOf<Film?>(null) }
+                    var guide by remember { mutableStateOf(false) }
+                    val home = rememberSearchHome(library)
+                    val film = current
+                    // A channel opened over a paused player owns its own focus and feed. Keep
+                    // the original HomeState alive so Back never loses a search or a playlist.
+                    var channelPanel by remember { mutableStateOf<HomeState?>(null) }
+                    var origin by remember { mutableStateOf<HomeState?>(null) }
+                    val active = origin ?: home
+                    val shorts = active.area == Area.MENU && active.menu.getOrNull(active.cursor) == Page.SHORTS
+                    val scale = uhd?.densityScale(catalogScene(film != null, shorts, active.area)) ?: 1f
                     CompositionLocalProvider(LocalLibrary provides library,
                         LocalTvAccount provides tv,
-                        LocalDensity provides Density(density.density, density.fontScale * textScale)) {
-                        var current by remember { mutableStateOf<Film?>(null) }
-                        var guide by remember { mutableStateOf(false) }
-                        val home = rememberSearchHome(library)
-                        val film = current
-                        // A channel opened over a paused player owns its own focus and feed. Keep
-                        // the original HomeState alive so Back never loses a search or a playlist.
-                        var channelPanel by remember { mutableStateOf<HomeState?>(null) }
-                        var origin by remember { mutableStateOf<HomeState?>(null) }
+                        LocalDensity provides Density(density.density * scale, density.fontScale * textScale)) {
                         fun close() { channelPanel = null; guide = false; current = null }
                         fun showChannel(owner: Film) {
                             if (owner.kind != Kind.CHANNEL || !Resource(owner.kind,owner.id).valid) return
@@ -130,11 +135,10 @@ class MainActivity : ComponentActivity() {
                             library.set("youtubeHistory",enable)
                             askHistory = false
                         } else {
-                            val active = origin ?: home
                             val warm = rememberShortWarmup()
                             LaunchedEffect(film?.short) { if(film?.short != true) warm.clear() }
                             if (film == null) {
-                                if (active.area == Area.MENU && active.menu.getOrNull(active.cursor) == Page.SHORTS)
+                                if (shorts)
                                     ShortsDeck(active,tv,::showChannel)
                                 else Home(active, library, ::switchProfile, tv) { current = it }
                             } else key(film.key) {
