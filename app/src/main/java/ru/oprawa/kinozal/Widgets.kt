@@ -68,6 +68,7 @@ fun Chip(text: String, focused: Boolean, play: Boolean = false) {
 
 @Composable
 fun WatchClock() {
+    if (!LocalHomePanelVisible.current) return
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) { while(true) { delay(1000L*(60-now.second)); now = LocalDateTime.now() } }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -114,11 +115,16 @@ fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, ba
         // A prefetched card can enter the viewport without starting a coroutine.
         // On a miss keep the producer alive while a better cover replaces its fallback.
         val hit = remember { PosterStore.cached(request, fullSize) }
-        hit ?: produceState<Bitmap?>(if (fullSize) PosterStore.cached(request) else null) {
-            val debugFrame: (() -> Bitmap?)? = if (local) ({ debugPoster(context) }) else null
-            val bitmap = PosterStore.load(request, fullSize, debugFrame) { value = it }
-            if (bitmap != null) value = bitmap
-        }.value
+        hit ?: run {
+            val visible = LocalHomePanelVisible.current
+            produceState<Bitmap?>(if (fullSize) PosterStore.cached(request) else null, visible) {
+                if (!visible) return@produceState
+                val debugFrame: (() -> Bitmap?)? = if (local) ({ debugPoster(context) }) else null
+                val bitmap = PosterStore.cached(request, fullSize)
+                    ?: PosterStore.load(request, fullSize, debugFrame) { value = it }
+                if (bitmap != null) value = bitmap
+            }.value
+        }
     }
     val letterbox = image != null && film.short && image.width < image.height
     val showBackdrop = image == null || image.hasAlpha() || letterbox

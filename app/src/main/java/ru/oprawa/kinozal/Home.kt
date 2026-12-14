@@ -196,9 +196,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val viewport = if(home) Modifier.padding(start=CatalogRailWidth) else Modifier.catalogueSpace(edge)
             Box(Modifier.fillMaxSize().then(viewport).clipToBounds()) {
                 when(h.page) {
-                    Page.HOME -> if(h.area == Area.WALL || (expanded && h.origin==Area.WALL)) {
-                        HomeWall(h,edge)
-                    } else Hero(h,edge)
+                    Page.HOME -> HomeViewport(h,edge,h.area == Area.WALL || (expanded && h.origin==Area.WALL))
                     Page.SEARCH -> if(h.area == Area.SEARCH) {
                         Search(h.search,lib,false,::open,{h.showMenu()},{if(it.kind==Kind.VIDEO) h.popup=Popup(it) else open(it)})
                     } else Hero(h,edge)
@@ -224,7 +222,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
 }
 
 @Composable
-private fun Hero(h:HomeState, edge:State<Dp>) {
+internal fun Hero(h:HomeState, edge:State<Dp>) {
     if (!h.hasHero) {
         Column(Modifier.fillMaxSize().slideWithRail(edge).padding(end=CatalogListWidth).padding(40.dp),
             verticalArrangement = Arrangement.Center) {

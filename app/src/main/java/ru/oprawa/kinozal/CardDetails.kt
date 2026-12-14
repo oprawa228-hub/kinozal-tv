@@ -73,7 +73,7 @@ internal suspend fun resolveCardDetails(h: HomeState, film: Film): Film {
 @Composable
 internal fun CardDetails(h: HomeState, film: Film): Film {
     if(!film.needsDetails()) return film
-    LaunchedEffect(h,film) {
+    if (LocalHomePanelVisible.current) LaunchedEffect(h,film) {
         if(h.metadata[film.key] != null) return@LaunchedEffect
         delay(380)
         resolveCardDetails(h,film)

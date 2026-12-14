@@ -34,7 +34,7 @@ import kotlin.math.abs
 private fun shelfScroll(first: Int, anchor: String, motion: Boolean, extent: Dp? = null): LazyListState {
     val state = rememberLazyListState(first)
     val sizePx = with(LocalDensity.current) { extent?.roundToPx() }
-    LaunchedEffect(first,anchor,motion,sizePx) {
+    if (LocalHomePanelVisible.current) LaunchedEffect(first,anchor,motion,sizePx) {
         if(state.firstVisibleItemIndex == first && state.firstVisibleItemScrollOffset == 0) return@LaunchedEffect
         val visible = state.layoutInfo.visibleItemsInfo
         val target = visible.firstOrNull { it.index == first }

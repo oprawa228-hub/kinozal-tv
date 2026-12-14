@@ -72,9 +72,9 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "ru.oprawa.kinozal.VoiceInstrument"
-        versionCode = 31
+        versionCode = 32
         buildConfigField("boolean", "LOCAL_SAMPLES", "false")
-        versionName = "0.4.0-preview.24"
+        versionName = "0.4.0-preview.25"
     }
     val localKey = rootProject.file(".local/kinozal-debug.keystore")
     if (localKey.exists()) signingConfigs.getByName("debug") { storeFile = localKey }
