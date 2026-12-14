@@ -50,7 +50,7 @@ private fun shelfScroll(first: Int, anchor: String, motion: Boolean, extent: Dp?
 }
 
 @Composable
-internal fun HomeWall(h: HomeState) {
+internal fun HomeWall(h: HomeState, edge: State<Dp>) {
     val feed = h.homeFeed
     val current = feed.position(h.index(feed.items))
     if(feed.rows.isEmpty()) return
@@ -62,13 +62,13 @@ internal fun HomeWall(h: HomeState) {
         val channelsHeight = 166.dp
         val scroll = shelfScroll(first,feed.rows[first].key,motion,
             if(feed.rows[first].channels) channelsHeight else videoHeight)
-        LazyColumn(Modifier.fillMaxSize(),state=scroll,userScrollEnabled=false) {
+        LazyColumn(Modifier.fillMaxSize().shelfEdge(edge).slideWithRail(edge),state=scroll,userScrollEnabled=false) {
             itemsIndexed(feed.rows,key={ _,row -> row.key }) { index, row ->
                 val saved = h.shelfPositions[row.key]
                 val position = if(index == current.row) current.column else indexFor(row.cards,saved?.id,saved?.fallback ?: 0)
                 val hasFocus = focused && current.row == index
                 Column(Modifier.fillMaxWidth().height(if(row.channels) channelsHeight else videoHeight)) {
-                    Box(Modifier.height(40.dp).fillMaxWidth().padding(end=192.dp),contentAlignment=Alignment.CenterStart) {
+                    Box(Modifier.height(40.dp).fillMaxWidth().padding(end=CatalogListWidth + 192.dp),contentAlignment=Alignment.CenterStart) {
                         Label(row.title,22,if(hasFocus) White else Color(0xffd6d8dd),true)
                     }
                     if(row.channels) HomeChannels(h,row,if(hasFocus) position else -1,position)

@@ -345,14 +345,8 @@ private fun BoxScope.DataSample(lib: Library, item: Setting, value: String, opti
 
 @Composable
 private fun BoxScope.RailSample(lib: Library,item: Setting,tick: Long) {
-    val until = tick%4000L
-    val expansion = if(item!=MOTION || !lib.flag("motion")) 1f else when {
-        until<450 -> 0f
-        until<642 -> (until-450)/192f
-        until<3150 -> 1f
-        else -> (1f-(until-3150)/192f).coerceAtLeast(0f)
-    }
-    PreviewScene(previewPlayhead(tick),0,Modifier.fillMaxSize().graphicsLayer { translationX = size.width*.26f*expansion })
+    val expansion = if(item!=MOTION || !lib.flag("motion")) 1f else sampleRailExpansion(tick)
+    PreviewScene(previewPlayhead(tick),0,Modifier.fillMaxSize().graphicsLayer { translationX = 143.dp.toPx()*expansion })
     val pins = lib.list("pins")
     val pages = lib.sections()
     Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width((46+143*expansion).dp)
@@ -370,7 +364,7 @@ private fun BoxScope.RailSample(lib: Library,item: Setting,tick: Long) {
                 Row(Modifier.height(38.dp).fillMaxWidth().background(if(page==Page.HOME) Panel else Color.Transparent, Corner),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.width(30.dp),contentAlignment=Alignment.Center) { Glyph(page,White) }
-                    Label(page.title,14,bold=page==Page.HOME)
+                    Label(page.title,14,bold=page==Page.HOME,modifier=Modifier.graphicsLayer { alpha = railLabelAlpha(expansion) })
                 }
             }
         }

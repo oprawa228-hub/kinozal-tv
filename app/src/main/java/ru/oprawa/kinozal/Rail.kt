@@ -8,16 +8,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 
 private val RailBg = Color(0xff101113)
-internal val CatalogRailWidth = 67.dp
-private val CatalogListWidth = 198.dp
-internal val CatalogPaneWidth = CatalogRailWidth + CatalogListWidth
 
 @Composable
 internal fun Glyph(page: Page, tint: Color) {
@@ -55,23 +57,38 @@ internal fun Glyph(page: Page, tint: Color) {
 
 @Composable
 fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
-         pins: List<Film> = h.pins, cursor: Int = h.cursor) {
+         pins: List<Film> = h.pins, cursor: Int = h.cursor, edge: State<Dp>? = null) {
     val first = (cursor - entries.size - 2).coerceIn(0,(pins.size - 3).coerceAtLeast(0))
     val rows = entries.size
     val space = if(rows>5) 43 else 47
-    Box(Modifier.width(if(expanded) CatalogPaneWidth else CatalogRailWidth).fillMaxHeight().background(if(expanded) Color(0xff131517) else RailBg)) {
+    // Measure the labels once at their final width. A split page uses the
+    // spare space for ListPane, so it still gets a real 67 dp collapsed rail.
+    val showLabels = expanded || edge != null
+    val labels = if (edge == null) Modifier else Modifier
+        .then(if (expanded) Modifier else Modifier.clearAndSetSemantics {})
+        .graphicsLayer { alpha = railLabelAlpha(railExpansion(edge.value)) }
+    val reveal = if (edge == null) Modifier else Modifier.drawWithContent {
+        clipRect(right = edge.value.toPx()) { this@drawWithContent.drawContent() }
+    }
+    Box(Modifier.width(if(showLabels) CatalogPaneWidth else CatalogRailWidth).fillMaxHeight().then(reveal)
+        .background(if(expanded) Color(0xff131517) else RailBg)) {
         @Composable fun line(page: Page?, index: Int, top: Int, channel: Film? = null) {
             val selected = (page == h.page) || (channel != null && h.page == Page.COLLECTION && h.collection?.id == channel.id)
             val focus = expanded && index == cursor
             val color = if(focus) Base else if(selected) White else Muted
             Box(Modifier.offset(y=top.dp).height(41.dp).fillMaxWidth(),contentAlignment=Alignment.CenterStart) {
-                Row(Modifier.padding(horizontal=13.dp).fillMaxSize().highlight(focus)
-                    .background(if(focus) White else if(selected && !expanded) Panel else Color.Transparent, Corner),
+                val fill = if(focus) White else if(selected && !expanded) Panel else Color.Transparent
+                Row(Modifier.padding(horizontal=13.dp).fillMaxSize().highlight(focus).drawBehind {
+                    if (fill != Color.Transparent) {
+                        val width = edge?.let { it.value.toPx() - 26.dp.toPx() } ?: size.width
+                        drawRoundRect(fill, size = Size(width, size.height), cornerRadius = CornerRadius(11.dp.toPx()))
+                    }
+                },
                     verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.width(41.dp),contentAlignment=Alignment.Center) {
                         if(channel != null) Avatar(channel) else Glyph(page!!,color)
                     }
-                    if(expanded) Label(channel?.title ?: page!!.title,16,color,focus,modifier=Modifier.padding(start=11.dp,end=6.dp))
+                    if(showLabels) Label(channel?.title ?: page!!.title,16,color,focus,modifier=labels.padding(start=11.dp,end=6.dp))
                 }
             }
         }
@@ -79,7 +96,7 @@ fun Rail(h: HomeState, expanded: Boolean, entries: List<Page> = h.menu,
         val cap = 24+space*rows
         if(pins.isNotEmpty()) {
             Box(Modifier.padding(start=19.dp,top=(cap+14).dp).size(28.dp,1.dp).background(Panel))
-            if(expanded) Label("Закреплённые",13,Muted,modifier=Modifier.padding(start=65.dp,top=(cap+5).dp))
+            if(showLabels) Label("Закреплённые",13,Muted,modifier=labels.padding(start=65.dp,top=(cap+5).dp))
             pins.drop(first).take(3).forEachIndexed { i,film -> line(null,rows+first+i,cap+33+i*44,film) }
         }
         line(Page.SETTINGS,entries.size+pins.size,476)

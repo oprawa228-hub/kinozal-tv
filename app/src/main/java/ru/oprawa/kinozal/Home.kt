@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -125,14 +126,14 @@ private fun Feeds(h: HomeState) {
     }
 }
 
-// Both children read the same animated edge during measurement. Focus, feeds,
-// metadata and image requests do not need to recompose on every animation tick.
-private fun Modifier.catalogueSpace(edge: State<Dp>, rail: Boolean) = layout { measurable, limits ->
+// Split pages reserve space for their list. The Home scene uses a fixed
+// viewport instead, so a moving rail never changes its text constraints.
+private fun Modifier.catalogueSpace(edge: State<Dp>) = layout { measurable, limits ->
     val start = edge.value.roundToPx().coerceIn(0, limits.maxWidth)
-    val width = if(rail) start else limits.maxWidth - start
+    val width = limits.maxWidth - start
     val child = measurable.measure(limits.copy(minWidth = width,maxWidth = width))
-    layout(if(rail) width else limits.maxWidth, child.height) {
-        child.placeRelative(if(rail) 0 else start,0)
+    layout(limits.maxWidth, child.height) {
+        child.placeRelative(start,0)
     }
 }
 
@@ -187,15 +188,17 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val wide = expanded || split
             val target = if(wide) CatalogPaneWidth else CatalogRailWidth
             val edge = if(split || !lib.flag("motion")) rememberUpdatedState(target)
-                else animateDpAsState(target, animationSpec=tween(192),label="rail")
-            Box(Modifier.fillMaxSize().catalogueSpace(edge,rail=false).clipToBounds()) {
+                else animateDpAsState(target, animationSpec=tween(RailDurationMs, easing=RailEasing),label="rail")
+            val home = h.page == Page.HOME || (h.page == Page.SEARCH && h.area != Area.SEARCH)
+            val viewport = if(home) Modifier.padding(start=CatalogRailWidth) else Modifier.catalogueSpace(edge)
+            Box(Modifier.fillMaxSize().then(viewport).clipToBounds()) {
                 when(h.page) {
                     Page.HOME -> if(h.area == Area.WALL || (expanded && h.origin==Area.WALL)) {
-                        HomeWall(h)
-                    } else Hero(h,expanded)
+                        HomeWall(h,edge)
+                    } else Hero(h,edge)
                     Page.SEARCH -> if(h.area == Area.SEARCH) {
                         Search(h.search,lib,false,::open,{h.showMenu()},{if(it.kind==Kind.VIDEO) h.popup=Popup(it) else open(it)})
-                    } else Hero(h,true)
+                    } else Hero(h,edge)
                     Page.LIBRARY -> Grid(h,h.shelvesShown.values.elementAt(h.shelf),2)
                     Page.SUBS -> Grid(h,h.selectedChannel?.title ?: "Новое в подписках",2)
                     Page.COLLECTION -> Grid(h,if(h.inChannel) h.channelScreen.section.label else h.collection?.title.orEmpty(),2)
@@ -203,10 +206,8 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                 }
             }
             if (h.inChannel) ChannelHeader(h, expanded)
-            Row(Modifier.catalogueSpace(edge,rail=true).clipToBounds()) {
-                Box(Modifier.wrapContentWidth(Alignment.Start,unbounded=true)) {
-                    Rail(h,expanded)
-                }
+            Row(Modifier.width(CatalogPaneWidth).clipToBounds()) {
+                Rail(h,expanded,edge=if(split) null else edge)
                 if(split && !expanded) ListPane(h)
             }
             if(h.popup != null) ContextMenu(h,play)
@@ -220,14 +221,15 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
 }
 
 @Composable
-private fun Hero(h:HomeState, narrow:Boolean) {
+private fun Hero(h:HomeState, edge:State<Dp>) {
     if (!h.hasHero) {
-        Column(Modifier.fillMaxSize().padding(40.dp), verticalArrangement = Arrangement.Center) {
+        Column(Modifier.fillMaxSize().slideWithRail(edge).padding(end=CatalogListWidth).padding(40.dp),
+            verticalArrangement = Arrangement.Center) {
             if(h.connected) {
                 Label(if(h.busy) "Получаем рекомендации…" else h.accountError.ifEmpty { emptyShelfText("HOME") },22,bold=true,lines=2)
                 if(!h.busy) {
                     Spacer(Modifier.height(18.dp))
-                    Chip("Повторить", !narrow)
+                    Chip("Повторить", h.area == Area.HERO)
                 }
                 return@Column
             }
@@ -235,7 +237,7 @@ private fun Hero(h:HomeState, narrow:Boolean) {
             Spacer(Modifier.height(15.dp))
             Label("Вернуть их можно в настройках главной.", 16, Muted)
             Spacer(Modifier.height(18.dp))
-            Chip("Меню", !narrow)
+            Chip("Меню", h.area == Area.HERO)
         }
         return
     }
@@ -243,30 +245,34 @@ private fun Hero(h:HomeState, narrow:Boolean) {
     val duration = h.lib.duration(f)
     val pos = h.lib.start(f)
     val resume = pos > 0 && duration > pos
-    val heroHeight = if(narrow) 229 else 257
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().height(348.dp)) {
+        Box(Modifier.fillMaxWidth().height(348.dp).drawWithContent {
+            drawContent()
+            val shade = railExpansion(edge.value) * .28f
+            if (shade > 0f) drawRect(Base, alpha = shade)
+        }) {
             Poster(f,Modifier.matchParentSize(),true)
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 0f to Base,.38f to Base.copy(.92f),.76f to Base.copy(.45f),1f to Base.copy(.28f))))
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
                 0f to Base.copy(.32f),.3f to Color.Transparent,.63f to Color.Transparent,1f to Base)))
         }
-        Column(Modifier.fillMaxSize().padding(start=25.dp,end=30.dp)) {
-            Box(Modifier.fillMaxWidth().height(heroHeight.dp)) {
-                Row(Modifier.padding(top=25.dp).fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.fillMaxSize()) {
+            // Reserve the open menu's width for both states. The poster and
+            // clock stay anchored, even for a two-line title at 115%.
+            Box(Modifier.fillMaxWidth().height(257.dp).slideWithRail(edge).padding(start=25.dp,end=CatalogListWidth + 30.dp)) {
+                Box(Modifier.padding(top=25.dp).height(24.dp),contentAlignment=Alignment.CenterStart) {
                     Label("Главная",18,bold=true)
-                    if(h.lib.flag("clock")) WatchClock()
                 }
                 Column(Modifier.align(Alignment.BottomStart).padding(bottom=18.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                         Avatar(f)
-                        Label(f.author,16,bold=true)
+                        Label(f.author,16,bold=true,modifier=Modifier.weight(1f,fill=false))
                         if(f.youtube) Label("·   YouTube",14,Muted)
                         if(f.live) Label("Эфир",12,White,true,modifier=Modifier.background(Red,Corner).padding(horizontal=8.dp,vertical=3.dp))
                     }
                     Spacer(Modifier.height(9.dp))
-                    Label(f.title,if(narrow) 34 else 39,White,true,2,Modifier.fillMaxWidth(if(narrow) .92f else .77f))
+                    Label(f.title,39,White,true,2,Modifier.fillMaxWidth())
                     Spacer(Modifier.height(15.dp))
                     Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
                         Chip(if(resume) "Продолжить" else "Смотреть",h.area==Area.HERO,true)
@@ -279,12 +285,15 @@ private fun Hero(h:HomeState, narrow:Boolean) {
                 }
             }
             h.homeFeed.rows.firstOrNull()?.let { row ->
-                Heading(row.title,false)
-                Spacer(Modifier.height(9.dp))
-                if(row.channels) HomeChannels(h,row,-1)
-                else CardRow(h,row.cards.take(if(narrow) 2 else 3),if(narrow) 2 else 3,-1)
+                Column(Modifier.fillMaxWidth().shelfEdge(edge).slideWithRail(edge).padding(start=25.dp,end=30.dp)) {
+                    Box(Modifier.padding(end=CatalogListWidth)) { Heading(row.title,false) }
+                    Spacer(Modifier.height(9.dp))
+                    if(row.channels) HomeChannels(h,row,-1)
+                    else CardRow(h,row.cards.take(3),3,-1)
+                }
             }
         }
+        if(h.lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(top=25.dp,end=30.dp)) { WatchClock() }
     }
 }
 
