@@ -248,7 +248,15 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
                 if (film.short) Poster(film,Modifier.matchParentSize().alpha(.2f).blur(26.dp))
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        // The translucent Tabs window resizes in place. On API 34 a SurfaceView
+                        // can retain its original bounds after the Compose parent has expanded.
+                        // A TextureView is composited in the same frame as the resized window.
+                        val view = if (library.isolatedLesson) {
+                            android.view.LayoutInflater.from(ctx).inflate(
+                                R.layout.tab_lesson_player, android.widget.FrameLayout(ctx), false
+                            ) as PlayerView
+                        } else PlayerView(ctx)
+                        view.apply {
                             useController = false
                             isFocusable = false
                             player = session.player

@@ -61,7 +61,7 @@ class TabLessonActivity : MainActivity() {
             val frame = if (expanded) 0.dp else 6.dp
             val density = LocalDensity.current
             Column(Modifier.background(Color(0xFF132127), RoundedCornerShape(14.dp)).padding(frame)) {
-                // Keep one Media3 session and one SurfaceView when changing the window size.
+                // Keep the same Media3 session when changing the window size.
                 Box(Modifier.size(videoWidth, videoHeight)) {
                     CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale)) {
                         TubePlayer(film, library, ::leave, {}, false, {}, {}) { false }
