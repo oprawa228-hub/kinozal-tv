@@ -17,6 +17,25 @@ internal val CatalogListWidth = 198.dp
 internal val CatalogPaneWidth = CatalogRailWidth + CatalogListWidth
 
 internal const val RailDurationMs = 260
+
+// Android remotes deliver repeat events at different rates. Use elapsed
+// time, never a queue of synthetic keys that can fire after key-up.
+internal class ShelfHold {
+    private var direction: Remote? = null
+    private var press = 0L
+    private var next = 0L
+    fun cancel() { direction = null }
+    fun begin(key: Remote, down: Long) {
+        direction = key.takeIf { it == Remote.LEFT || it == Remote.RIGHT }
+        press = down
+        next = down + 350
+    }
+    fun step(key: Remote, down: Long, now: Long): Boolean {
+        if (direction != key || press != down || now < next) return false
+        next = now + 170
+        return true
+    }
+}
 internal val RailEasing = CubicBezierEasing(.30f, .05f, .22f, 1f)
 
 internal fun railExpansion(edge: Dp) =
@@ -37,17 +56,19 @@ internal fun Modifier.slideWithRail(edge: State<Dp>) = graphicsLayer {
 }
 
 // Apply outside the moving layer so the falloff stays at the screen edge.
-internal fun Modifier.shelfEdge(edge: State<Dp>) = drawWithCache {
+internal fun Modifier.shelfEdge(edge: State<Dp>, topDp: () -> Float) = drawWithCache {
     val width = minOf(size.width, 112.dp.toPx())
     val start = size.width - width
     val fade = Brush.horizontalGradient(listOf(Color.Transparent, Base),
         startX = start, endX = size.width)
-    val origin = Offset(start, 0f)
-    val strip = Size(width, size.height)
     onDrawWithContent {
         drawContent()
         val amount = railExpansion(edge.value)
-        // The rest of the shelf is fully transparent in the gradient.
-        if (amount > 0f) drawRect(fade, topLeft = origin, size = strip, alpha = amount)
+        // The carousel shares the viewport with the header. Limit the fade to
+        // the cards so it never dims the end of a two-line title or the clock.
+        if (amount > 0f) {
+            val top = (topDp() * density).coerceIn(0f, size.height)
+            drawRect(fade, topLeft=Offset(start,top), size=Size(width,size.height-top), alpha=amount)
+        }
     }
 }

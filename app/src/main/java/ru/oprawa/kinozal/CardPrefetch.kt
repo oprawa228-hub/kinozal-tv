@@ -47,7 +47,8 @@ private suspend fun prepareImage(film: Film, full: Boolean = false) {
 }
 
 @Composable
-internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible: Int, ahead: Int) {
+internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible: Int, ahead: Int,
+                           home: HomeShelves? = null) {
     val slots = remember(items,first,visible,ahead) { previewSlots(items,first,visible,ahead) }
     val uhd = LocalUhdCatalog.current
     for((index, slot) in slots.withIndex()) key(h,slot.film.key) {
@@ -57,6 +58,12 @@ internal fun PrefetchCards(h: HomeState, items: List<Film>, first: Int, visible:
         val full = prefetchFullPoster(uhd, film.kind, (index - visible).coerceAtLeast(0), PosterStore.budget)
         if(queued) LaunchedEffect(film, full) {
             delay(150)
+            if(film.kind == Kind.CHANNEL && film.thumb.isBlank()) {
+                val sample = home?.sample(film.id) ?: return@LaunchedEffect
+                val channel = previewBylines.withPermit { resolveCardDetails(h,sample) }.channel()
+                if(channel != null && channel.id == film.id && channel.thumb.isNotBlank()) prepareImage(channel)
+                return@LaunchedEffect
+            }
             if(film.kind != Kind.CHANNEL) launch {
                 var poster = h.detailed(film).portrait()
                 if(poster.thumb.isBlank() && film.kind == Kind.VIDEO && !film.short) {

@@ -40,6 +40,7 @@ open class MainActivity : ComponentActivity() {
     private fun route(key: Remote) { (upperLayer ?: inputs.lastOrNull()?.handle)?.invoke(key) }
     private val playerInput get() = if (webKeys || upperLayer != null) null else inputs.lastOrNull()?.player
     private val seekHold = PlayerHold()
+    private val shelfHold = ShelfHold()
     private val seekPulse = object : Runnable {
         override fun run() {
             if (seekHold.repeat(playerInput, SystemClock.uptimeMillis())) {
@@ -114,7 +115,7 @@ open class MainActivity : ComponentActivity() {
                     var channelPanel by remember { mutableStateOf<HomeState?>(null) }
                     var origin by remember { mutableStateOf<HomeState?>(null) }
                     val active = origin ?: home
-                    val shorts = active.area == Area.MENU && active.menu.getOrNull(active.cursor) == Page.SHORTS
+                    val shorts = film == null && shortScreen(active,tv)
                     val scale = uhd?.densityScale(catalogScene(film != null, shorts, active.area)) ?: 1f
                     CompositionLocalProvider(LocalLibrary provides library,
                         LocalTvAccount provides tv,
@@ -178,6 +179,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        shelfHold.cancel()
         night.reset()
         stopSeeking()
         releaseRight(false)
@@ -190,6 +192,7 @@ open class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
+            shelfHold.cancel()
             stopSeeking()
             releaseRight(false)
             centerDown = false
@@ -244,22 +247,29 @@ open class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_MEDIA_PLAY -> Remote.PLAY
             else -> return false
         }
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            val shelf = inputs.lastOrNull()?.shelf?.takeIf { upperLayer == null && it.area == Area.WALL && it.popup == null }
+            if (first && shelf != null) shelfHold.begin(cmd,event.downTime)
+            else if (!down || shelf == null) shelfHold.cancel()
+            else if (shelfHold.step(cmd,event.downTime,event.eventTime)) shelf.repeatWithinShelf(cmd)
+        } else if (first) shelfHold.cancel()
         if (down && (event.repeatCount == 0 || (cmd == Remote.UP || cmd == Remote.DOWN) && event.repeatCount % 3 == 0)) route(cmd)
         return true
     }
 }
 
-internal class InputTarget(var pause: () -> Unit, var handle: (Remote) -> Unit, val player: PlayerInput? = null)
+internal class InputTarget(var pause: () -> Unit, var handle: (Remote) -> Unit, val player: PlayerInput? = null,
+                           val shelf: HomeState? = null)
 
 @Composable
 fun RemoteHandler(pause: () -> Unit = {}, handler: (Remote) -> Unit) {
-    PlayerRemoteHandler(null,pause,handler)
+    PlayerRemoteHandler(null,pause,handler = handler)
 }
 
 @Composable
-internal fun PlayerRemoteHandler(player: PlayerInput?, pause: () -> Unit, handler: (Remote) -> Unit) {
+internal fun PlayerRemoteHandler(player: PlayerInput?, pause: () -> Unit, shelf: HomeState? = null, handler: (Remote) -> Unit) {
     val host = androidx.activity.compose.LocalActivity.current as MainActivity
-    val target = remember(host,player) { InputTarget(pause,handler,player) }
+    val target = remember(host,player,shelf) { InputTarget(pause,handler,player,shelf) }
     DisposableEffect(target) {
         host.inputs.add(target)
         onDispose { host.inputs.remove(target); host.webKeys = false }

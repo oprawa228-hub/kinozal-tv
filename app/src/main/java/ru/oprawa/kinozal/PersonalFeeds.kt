@@ -173,14 +173,18 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
         } else tv.fetch(checkNotNull(section),next)
     }
 
-    suspend fun display(result: AccountPage, append: Boolean) {
+    suspend fun display(result: AccountPage, append: Boolean, token: String? = null) {
         val existing = if(!append) emptyList() else if(group == "HOME") h.online else h.fetched[group].orEmpty()
-        val items = withContext(Dispatchers.Default) {
+        val prior = if(append && group == "HOME") h.homeFeed else null
+        val (items,layout) = withContext(Dispatchers.Default) {
             val merged = (existing + result.items).distinctBy { it.key }
-            if(group.startsWith("subs/")) chronologicalSubscriptions(merged) else merged
+            val ordered = if(group.startsWith("subs/")) chronologicalSubscriptions(merged) else merged
+            val rows = if(group == "HOME") accountHomeShelves(prior,merged.drop(existing.size),
+                result.homeHeadings,accountHero(merged)?.key) else null
+            ordered to rows
         }
         currentCoroutineContext().ensureActive()
-        if(!stillSelected() || append && h.busy) return
+        if(!stillSelected() || append && (h.busy || h.continuations[group] != token)) return
         if(!append && section == AccountFeed.HISTORY) {
             val saved = h.selections[group]?.id
             // A fresh history head must be visible even when the previous cursor was
@@ -192,9 +196,12 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             h.select(visible,h.index(visible))
         }
         if(group == "HOME") {
-            h.homeHeadings = if(append) h.homeHeadings + result.homeHeadings else result.homeHeadings
+            h.accountHome = layout
             h.online = items
             h.rank(resetHero = !append)
+            val advance = h.requestedHomePage
+            h.requestedHomePage = null
+            if (h.popup == null) advance?.resolve(token,h.area,h.selections[group]?.id,h.homeFeed,h.shelfPositions)?.let(h::pickHome)
             if(h.picks().isEmpty()) {
                 if(h.area == Area.WALL) h.area = Area.HERO
                 if(h.origin == Area.WALL) h.origin = Area.HERO
@@ -216,7 +223,8 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
         // The short queue stays mounted while playback replaces the catalogue.
         // A second first-page request here would overwrite its position on Back.
         if(section == AccountFeed.SHORTS || section == null && owner == null) return@LaunchedEffect
-        if(section == AccountFeed.HOME && h.hasHero && h.area == Area.WALL) return@LaunchedEffect
+        if(section == AccountFeed.HOME && h.hasHero &&
+            (h.area == Area.WALL || h.area == Area.MENU && h.origin == Area.WALL)) return@LaunchedEffect
         if(h.page == Page.SUBS && owner != null && Resource(Kind.CHANNEL,owner.id).valid) {
             if(h.area == Area.GRID && !h.fetched[group].isNullOrEmpty()) return@LaunchedEffect
             h.uploadArchive = null
@@ -259,7 +267,7 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
     val data = h.grid()
     val cursor = h.continuations[group]
     val atEnd = if(group == "HOME" && h.area == Area.WALL)
-        h.homeFeed.nearEnd(h.index(data)) || (cursor != null && cursor == h.requestedHomePage)
+        h.homeFeed.nearEnd(h.index(data)) || (cursor != null && cursor == h.requestedHomePage?.token)
         else needNextPage(h.area,group == "HOME",data.size,h.index(data))
     LaunchedEffect(h,group,cursor,atEnd,h.busy,h.pagingFailure,retry,move) {
         if(section == AccountFeed.SHORTS || h.inChannel || h.busy || !atEnd || cursor == null || h.failure || h.pagingFailure == group) return@LaunchedEffect
@@ -267,12 +275,13 @@ internal fun PersonalFeeds(h: HomeState, tv: TvAccount) {
             val existing = if(group == "HOME") h.online else h.fetched[group].orEmpty()
             val result = loadPage(cursor,existing.mapTo(hashSetOf()) { it.key })
             ensureActive()
-            if(stillSelected() && h.continuations[group] == cursor) display(result,true)
+            if(stillSelected() && h.continuations[group] == cursor) display(result,true,cursor)
         } catch(e: CancellationException) { throw e }
         catch(e: Exception) {
             ensureActive()
             if(stillSelected()) {
                 h.pagingFailure = group
+                if (group == "HOME") h.requestedHomePage = null
                 h.message = "Не удалось загрузить ещё. Нажмите ↓ у края списка."
             }
         }

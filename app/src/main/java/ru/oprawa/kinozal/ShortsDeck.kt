@@ -29,13 +29,42 @@ internal fun shortNeighbor(rows: List<Film>, current: String, delta: Int): Film?
 internal fun previewAllowed(mode: ShortPreviewMode, settled: Boolean, foreground: Boolean, stopped: Boolean) =
     mode != ShortPreviewMode.OFF && settled && foreground && !stopped
 
+internal enum class ShortEntry { IDLE, PREVIEW, OPEN }
+
+internal fun canStartShortPreview(mode: ShortPreviewMode, entry: ShortEntry, visit: Int, current: Int) =
+    mode != ShortPreviewMode.OFF && entry == ShortEntry.IDLE && visit == current
+
+// Keep Home (including its 4K surface, metadata and scroll state) intact while
+// passing Shorts. OK/Right still open immediately, also when previews are off.
+@Composable
+internal fun shortScreen(h: HomeState, tv: TvAccount): Boolean {
+    if (!h.shortSelected) return false
+    val mode = h.lib.shortPreview
+    val visit = h.menuVisit
+    val resumed by (LocalActivity.current as MainActivity).lifecycle.currentStateFlow.collectAsState()
+    val foreground = resumed.isAtLeast(Lifecycle.State.RESUMED)
+    if (foreground && canStartShortPreview(mode,h.shortEntry,visit,h.menuVisit)) {
+        LaunchedEffect(h, visit, mode) {
+            delay(SHORT_PREVIEW_DELAY_MS)
+            if (h.shortSelected && canStartShortPreview(h.lib.shortPreview,h.shortEntry,visit,h.menuVisit))
+                h.shortEntry = ShortEntry.PREVIEW
+        }
+    }
+    if (h.shortEntry == ShortEntry.IDLE) return false
+    if (h.shortEntry == ShortEntry.PREVIEW && h.fetched["SHORTS"].isNullOrEmpty()) {
+        // A slow feed never replaces a usable catalogue with a loading screen.
+        ShortFeed(h,tv,foreground)
+        return false
+    }
+    return true
+}
+
 @Composable
 internal fun ShortsDeck(h: HomeState, tv: TvAccount, openChannel: (Film) -> Unit) {
     val host = LocalActivity.current as MainActivity
     val library = h.lib
-    var full by remember(h) { mutableStateOf(false) }
+    var full by remember(h,h.menuVisit) { mutableStateOf(h.shortEntry == ShortEntry.OPEN) }
     var stopped by remember(h) { mutableStateOf(false) }
-    var settled by remember(h) { mutableStateOf(false) }
     var foreground by remember { mutableStateOf(host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     val warm = rememberShortWarmup()
     var switchTime by remember(h) { mutableLongStateOf(0L) }
@@ -51,18 +80,14 @@ internal fun ShortsDeck(h: HomeState, tv: TvAccount, openChannel: (Film) -> Unit
         if(full) host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { if(full) host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    LaunchedEffect(h) {
-        delay(SHORT_PREVIEW_DELAY_MS)
-        settled = true
-    }
     val rows = h.fetched["SHORTS"].orEmpty()
     val at = shortAt(rows,h.selections["SHORTS"])
     val item = rows.getOrNull(at)
     val feed = h.shortFeed
-    val active = foreground && (settled || full)
+    val active = foreground
     ShortFeed(h,tv,active,if(full) item?.id else null)
     val mode = library.shortPreview
-    val preview = previewAllowed(mode,settled,foreground,stopped)
+    val preview = previewAllowed(mode,true,foreground,stopped)
     fun close() { full = false; stopped = true; switchTime = 0; warm.clear() }
     fun select(delta: Int): Boolean {
         val from = item ?: return false

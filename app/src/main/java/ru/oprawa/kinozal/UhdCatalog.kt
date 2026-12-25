@@ -1,7 +1,6 @@
 package ru.oprawa.kinozal
 
 import android.graphics.Canvas
-import android.graphics.Color
 import android.os.Build
 import android.util.Log
 import android.view.SurfaceHolder
@@ -16,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.graphics.toArgb
 
 internal val LocalUhdCatalog = androidx.compose.runtime.staticCompositionLocalOf { false }
 
@@ -195,7 +195,9 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
                 val frame = holder.lockHardwareCanvas()
                 val more = try {
                     if (frame.width == WIDTH && frame.height == HEIGHT) {
-                        frame.drawColor(Color.BLACK)
+                        // Opaque surface clear is also the Home canvas. Do not cover it
+                        // again with an identical 8.3 million pixel background.
+                        frame.drawColor(Base.toArgb())
                         // Cancel the input transform before recording the child. No FHD bitmap.
                         frame.scale(2f, 2f)
                         super.drawChild(frame, child, drawingTime)

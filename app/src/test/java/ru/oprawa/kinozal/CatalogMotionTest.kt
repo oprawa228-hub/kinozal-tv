@@ -2,10 +2,24 @@ package ru.oprawa.kinozal
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CatalogMotionTest {
+    @Test fun horizontalHoldNeverCatchesUpOrLeaksAcrossPresses() {
+        val hold = ShelfHold()
+        hold.begin(Remote.RIGHT,500)
+        assertFalse(hold.step(Remote.RIGHT,500,810))
+        assertTrue(hold.step(Remote.RIGHT,500,910))
+        assertFalse(hold.step(Remote.RIGHT,500,950))
+        assertTrue(hold.step(Remote.RIGHT,500,2300))
+        assertFalse(hold.step(Remote.RIGHT,500,2301))
+        assertFalse(hold.step(Remote.LEFT,500,2800))
+        assertFalse(hold.step(Remote.RIGHT,1200,2800))
+        hold.cancel()
+        assertFalse(hold.step(Remote.RIGHT,500,3200))
+    }
     @Test fun listAndMenuShareOneEdge() {
         assertEquals(67.dp, CatalogRailWidth)
         assertEquals(265.dp, CatalogPaneWidth)

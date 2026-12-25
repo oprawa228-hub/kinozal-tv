@@ -22,17 +22,29 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlin.math.ceil
 
+internal data class GuestFeedStamp(val authors: List<String>, val access: ProviderAccess, val attempt: Int, val at: Long) {
+    fun current(ids: List<String>, access: ProviderAccess, attempt: Int, now: Long) =
+        now - at in 0L until 90_000L && ids == authors && access == this.access && attempt == this.attempt
+}
+
 @Composable
 private fun Feeds(h: HomeState) {
     val lib = h.lib
-    val authors = (h.pins.take(2) + h.subscriptions.take(2) +
-        lib.list("history").mapNotNull { it.channel() }.take(2) + Catalog.channels)
-        .distinctBy { it.id }.take(4)
+    val authors = remember(h,lib.revision) {
+        (h.pins.take(2) + h.subscriptions.take(2) +
+            lib.list("history").asSequence().mapNotNull { it.channel() }.take(2) + Catalog.channels)
+            .distinctBy { it.id }.take(4)
+    }
     val access = lib.access
     val feedAttempt = h.retry
     LaunchedEffect(h,feedAttempt,authors,access) {
         if(h.leavePlayerChannel != null) return@LaunchedEffect
         val t = clockMs()
+        val ids = authors.map { it.id }
+        if(!h.feedFailed && h.online.isNotEmpty() && h.guestFeedStamp?.current(ids,access,feedAttempt,t) == true) {
+            h.rank()
+            return@LaunchedEffect
+        }
         try {
             h.feedFailed = false
             val response = Catalog.home(authors, access)
@@ -40,6 +52,7 @@ private fun Feeds(h: HomeState) {
             if(h.retry != feedAttempt) return@LaunchedEffect
             if(response.isNotEmpty()) {
                 h.online = response
+                h.guestFeedStamp = GuestFeedStamp(ids,access,feedAttempt,clockMs())
                 lib.replace("feed.v3", response.take(48).map { it.copy(info = it.info.take(260)) })
                 h.rank()
             } else h.feedFailed = true
@@ -143,8 +156,12 @@ private fun Modifier.catalogueSpace(edge: State<Dp>) = layout { measurable, limi
 @Composable
 private fun PreloadWall(h: HomeState, ahead: Int) {
     val feed = h.homeFeed
-    val focus = if(h.area == Area.WALL) feed.position(h.index(feed.items)) else null
-    PrefetchCards(h,feed.previews(focus,ahead,h.shelfPositions),0,0,ahead)
+    val wall = h.area == Area.WALL || (h.area == Area.MENU && h.origin == Area.WALL)
+    val focus = if(wall && feed.items.isNotEmpty()) feed.position(h.index(feed.items)) else null
+    val first = if (focus == null) 0 else feed.firstVisibleRow(focus.row,h.wallAnchor)
+    val visible = feed.visibleCards(focus,first,h.shelfPositions)
+    val queued = feed.previews(focus,ahead,h.shelfPositions)
+    PrefetchCards(h,visible+queued,0,visible.size,ahead,feed)
 }
 
 @Composable
@@ -162,12 +179,13 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
     MoreSubscriptionUploads(h)
     if(h.page == Page.HOME) {
         HomeDiscovery(h)
-        if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL) && h.popup == null && lib.prefetchRows > 0) {
+        if(h.area in listOf(Area.HERO,Area.MORE,Area.WALL,Area.MENU) && h.popup == null && lib.prefetchRows > 0) {
             PreloadWall(h,lib.prefetchRows * 3)
         }
     }
     fun open(film: Film) { if(film.kind == Kind.VIDEO) play(film) else h.openCollection(film) }
-    Box(Modifier.fillMaxSize().background(Base)) {
+    val canvas = if (LocalUhdCatalog.current) Modifier else Modifier.background(Base)
+    Box(Modifier.fillMaxSize().then(canvas)) {
         if(fromSettings) {
             SettingsSurface(h,tv,changeProfile) {
                 h.rank(resetHero = h.page == Page.HOME && h.origin != Area.WALL)
@@ -185,7 +203,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
                 h.area = Area.LIST
             },{ h.area = Area.LIST })
         } else {
-            if(h.area != Area.SEARCH) RemoteHandler { h.handle(it,{host.finish()},::open) }
+            if(h.area != Area.SEARCH) PlayerRemoteHandler(null,{},shelf=h) { h.handle(it,{host.finish()},::open) }
             val expanded = h.area == Area.MENU
             val split = h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION)
             val wide = expanded || split
@@ -196,7 +214,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val viewport = if(home) Modifier.padding(start=CatalogRailWidth) else Modifier.catalogueSpace(edge)
             Box(Modifier.fillMaxSize().then(viewport).clipToBounds()) {
                 when(h.page) {
-                    Page.HOME -> HomeViewport(h,edge,h.area == Area.WALL || (expanded && h.origin==Area.WALL))
+                    Page.HOME -> Hero(h,edge,h.area == Area.WALL || (expanded && h.origin==Area.WALL))
                     Page.SEARCH -> if(h.area == Area.SEARCH) {
                         Search(h.search,lib,false,::open,{h.showMenu()},{if(it.kind==Kind.VIDEO) h.popup=Popup(it) else open(it)})
                     } else Hero(h,edge)
@@ -222,7 +240,7 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
 }
 
 @Composable
-internal fun Hero(h:HomeState, edge:State<Dp>) {
+internal fun Hero(h:HomeState, edge:State<Dp>, wall: Boolean = false) {
     if (!h.hasHero) {
         Column(Modifier.fillMaxSize().slideWithRail(edge).padding(end=CatalogListWidth).padding(40.dp),
             verticalArrangement = Arrangement.Center) {
@@ -242,23 +260,29 @@ internal fun Hero(h:HomeState, edge:State<Dp>) {
         }
         return
     }
-    val f = CardDetails(h,h.featuredFilm)
+    HomeScene(h,edge,wall)
+}
+
+@Composable
+internal fun HeroHeader(h: HomeState, edge: State<Dp>) {
+    val f = CardDetails(h,h.featuredFilm,lead = !h.connected)
     val duration = h.lib.duration(f)
     val pos = h.lib.start(f)
     val resume = pos > 0 && duration > pos
     val uhd = LocalUhdCatalog.current
     // Keep the 4K artwork and both static gradients in one retained render layer.
-    // The moving rail, dimmer, controls, clock and live focus stay outside the layer.
+    // Blend it directly onto the opaque canvas. No second full-size dimming fill in 4K.
     val artwork = if (uhd) Modifier.graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
+        alpha = 1f - railExpansion(edge.value) * .28f
     } else Modifier
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxWidth().height(348.dp)) {
         Box(Modifier.fillMaxWidth().height(348.dp).drawWithContent {
             val reveal = railExpansion(edge.value)
             val hidden = if (uhd) CatalogListWidth.toPx() * reveal else 0f
             clipRect(left = hidden) {
                 this@drawWithContent.drawContent()
-                if (reveal > 0f) drawRect(Base, alpha = reveal * .28f)
+                if (!uhd && reveal > 0f) drawRect(Base, alpha = reveal * .28f)
             }
         }.then(artwork)) {
             Poster(f,Modifier.matchParentSize(),true)
@@ -267,43 +291,36 @@ internal fun Hero(h:HomeState, edge:State<Dp>) {
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
                 0f to Base.copy(.32f),.3f to Color.Transparent,.63f to Color.Transparent,1f to Base)))
         }
-        Column(Modifier.fillMaxSize()) {
-            // Reserve the open menu's width for both states. The poster and
-            // clock stay anchored, even for a two-line title at 115%.
-            Box(Modifier.fillMaxWidth().height(257.dp).slideWithRail(edge).padding(start=25.dp,end=CatalogListWidth + 30.dp)) {
-                Box(Modifier.padding(top=25.dp).height(24.dp),contentAlignment=Alignment.CenterStart) {
-                    Label("Главная",18,bold=true)
-                }
-                Column(Modifier.align(Alignment.BottomStart).padding(bottom=18.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                        Avatar(f)
-                        Label(f.author,16,bold=true,modifier=Modifier.weight(1f,fill=false))
-                        if(f.youtube) Label("·   YouTube",14,Muted)
-                        if(f.live) Label("Эфир",12,White,true,modifier=Modifier.background(Red,Corner).padding(horizontal=8.dp,vertical=3.dp))
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    Label(f.title,39,White,true,2,Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(15.dp))
-                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Chip(if(resume) "Продолжить" else "Смотреть",h.area==Area.HERO,true)
-                        Chip("•••",h.area==Area.MORE)
-                        if(resume) {
-                            Meter(pos.toFloat()/duration, Modifier.size(72.dp,4.dp))
-                            Label("Ещё ${stamp(duration-pos)}",14)
-                        }
-                    }
-                }
+        // Reserve the open menu's width for both states. The poster and
+        // clock stay anchored, even for a two-line title at 115%.
+        Box(Modifier.fillMaxWidth().height(257.dp).slideWithRail(edge).padding(start=25.dp,end=CatalogListWidth + 30.dp)) {
+            Box(Modifier.padding(top=25.dp).height(24.dp),contentAlignment=Alignment.CenterStart) {
+                Label("Главная",18,bold=true)
             }
-            h.homeFeed.rows.firstOrNull()?.let { row ->
-                Column(Modifier.fillMaxWidth().shelfEdge(edge).slideWithRail(edge).padding(start=25.dp,end=30.dp)) {
-                    Box(Modifier.padding(end=CatalogListWidth)) { Heading(row.title,false) }
-                    Spacer(Modifier.height(9.dp))
-                    if(row.channels) HomeChannels(h,row,-1)
-                    else CardRow(h,row.cards.take(3),3,-1)
+            Column(Modifier.align(Alignment.BottomStart).padding(bottom=18.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                    Avatar(f)
+                    Label(f.author,16,bold=true,modifier=Modifier.weight(1f,fill=false))
+                    if(f.youtube) Label("·   YouTube",14,Muted)
+                    if(f.live) Label("Эфир",12,White,true,modifier=Modifier.background(Red,Corner).padding(horizontal=8.dp,vertical=3.dp))
+                }
+                Spacer(Modifier.height(9.dp))
+                // Public bylines can replace a one-line title with a longer translation.
+                // Anchor the byline and actions independently of text wrapping.
+                Box(Modifier.fillMaxWidth().height(94.dp),contentAlignment=Alignment.CenterStart) {
+                    Label(f.title,if(LocalDensity.current.fontScale > 1f) 36 else 39,White,true,2,Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.height(15.dp))
+                Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Chip(if(resume) "Продолжить" else "Смотреть",h.area==Area.HERO,true)
+                    Chip("•••",h.area==Area.MORE)
+                    if(resume) {
+                        Meter(pos.toFloat()/duration, Modifier.size(72.dp,4.dp))
+                        Label("Ещё ${stamp(duration-pos)}",14)
+                    }
                 }
             }
         }
-        if(h.lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(top=25.dp,end=30.dp)) { WatchClock() }
     }
 }
 

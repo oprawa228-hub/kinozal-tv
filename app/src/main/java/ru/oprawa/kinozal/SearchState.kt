@@ -109,7 +109,7 @@ internal fun groupMatches(input: String, channelsOnly: Boolean, items: List<Film
 }
 
 internal enum class SearchFocus {
-    MICROPHONE, FIELD, ERASE, QUERY, REMOVE, SAVE, CLEAR, CONFIRM, CATEGORY, RESULT, RETRY
+    MICROPHONE, FIELD, SUBMIT, ERASE, QUERY, REMOVE, SAVE, CLEAR, CONFIRM, CATEGORY, RESULT, RETRY
 }
 
 internal class SearchResponse(val matches: List<Film>?, val notice: String?, val personal: Boolean = false)
@@ -160,7 +160,8 @@ class SearchState {
     internal val selected get() = results.getOrNull(index)
 
     private var selectOnArrival = false
-    private var confirmedQuery = false
+    private var confirmedQuery by mutableStateOf(false)
+    internal fun offerFullSearch(withinChannel: Boolean) = !withinChannel && text.isNotBlank() && !confirmedQuery
     private var fromAccount = false
 
     internal fun hideHistory() {

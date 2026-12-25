@@ -5,6 +5,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeShelvesTest {
+    @Test fun continuationDoesNotMoveExistingVideosIntoANewTopic() {
+        val first = listOf(video(0),video(1,"История Византии"),video(2),nasa.copy(live=false))
+        val head = accountHomeShelves(null,first,emptyMap(),first[0].key)
+        val added = listOf(video(1),video(3,"История кино"),video(4,"История права"),video(5))
+        val after = accountHomeShelves(head,added,emptyMap(),first[0].key)
+        assertSame(head.rows.first(),after.rows.first())
+        assertEquals(head.rows.map { it.key },after.rows.take(head.rows.size).map { it.key })
+        assertEquals(after.items.distinctBy { it.key },after.items)
+        assertFalse(after.items.contains(first.first()))
+        assertEquals("История",after.rows.last().title)
+        assertEquals(2,after.rows.last().cards.size)
+        assertEquals(after.rows.size,after.rows.distinctBy { it.key }.size)
+    }
+
+    @Test fun latePagesCannotStealFocusAndOneDownGoesExactlyOneShelf() {
+        val head = accountHomeShelves(null,listOf(video(1),video(2)),emptyMap(),null)
+        val pending = HomeAdvance("a",video(2).key)
+        val next = accountHomeShelves(head,listOf(video(3),video(4)),emptyMap(),null)
+        fun resolve(token:String?,area:Area,key:String) = pending.resolve(token,area,key,next,emptyMap())
+        assertNull(pending.resolve("a",Area.WALL,video(2).key,head,emptyMap()))
+        assertEquals(HomePosition(1,0),resolve("a",Area.WALL,video(2).key))
+        assertNull(resolve("b",Area.WALL,video(2).key))
+        assertNull(resolve("a",Area.MENU,video(2).key))
+        assertNull(resolve("a",Area.WALL,video(1).key))
+        assertNull(resolve(null,Area.WALL,video(2).key))
+    }
+
+    @Test fun discoveryCanImproveChannelArtWithoutReorderingOrRepeatingChannels() {
+        val head = accountHomeShelves(null,listOf(nasa,beast),emptyMap(),null)
+        val owner = checkNotNull(beast.channel()).copy(thumb="avatar")
+        val extra = head.withExtraCards(listOf(owner,owner))
+        assertEquals(head.items.map { it.key },extra.items.map { it.key })
+        assertEquals(owner,extra.items.single { it.key == owner.key })
+        assertSame(extra,extra.withExtraCards(listOf(owner)))
+        val appended = accountHomeShelves(extra,listOf(beast.copy(id="12345678901")),emptyMap(),null)
+        assertEquals(1,appended.rows.count { it.channels })
+        assertEquals(owner,appended.items.single { it.key == owner.key })
+    }
     private fun video(number: Int, title: String = "Видео $number") =
         Film(number.toString().padStart(11,'0'), title,"")
 

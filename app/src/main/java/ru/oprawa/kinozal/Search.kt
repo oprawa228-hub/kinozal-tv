@@ -163,7 +163,7 @@ fun Search(
                 }
                 state.focus = MICROPHONE
             }
-            RETRY -> submit(state.text)
+            RETRY, SUBMIT -> submit(state.text)
             CATEGORY -> state.focus = RESULT
             RESULT -> state.selected?.let { film ->
                 store(rememberQuery(history, state.text, saving))
@@ -181,7 +181,7 @@ fun Search(
             key == Remote.OK || key == Remote.HOLD -> select(key)
             state.focus == RESULT -> state.moveCard(key)
             key == Remote.DOWN -> when (state.focus) {
-                MICROPHONE, FIELD, ERASE -> state.intoList(prefs != null, recent.isNotEmpty())
+                MICROPHONE, FIELD, SUBMIT, ERASE -> state.intoList(prefs != null, recent.isNotEmpty())
                 CATEGORY -> state.focus = RESULT
                 QUERY, REMOVE -> state.nextRecent(recent.lastIndex, prefs != null)
                 else -> Unit
@@ -198,7 +198,8 @@ fun Search(
             key == Remote.LEFT -> when (state.focus) {
                 MICROPHONE -> back()
                 FIELD -> state.focus = MICROPHONE
-                ERASE -> state.focus = FIELD
+                SUBMIT -> state.focus = FIELD
+                ERASE -> state.focus = if (state.offerFullSearch(channelPosts != null)) SUBMIT else FIELD
                 REMOVE -> state.focus = QUERY
                 CLEAR, CONFIRM -> state.focus = SAVE
                 CATEGORY -> state.switchCategory(-1)
@@ -206,7 +207,9 @@ fun Search(
             }
             key == Remote.RIGHT -> when (state.focus) {
                 MICROPHONE -> state.focus = FIELD
-                FIELD -> if (state.text.isNotEmpty()) state.focus = ERASE
+                FIELD -> if (state.offerFullSearch(channelPosts != null)) state.focus = SUBMIT
+                    else if (state.text.isNotEmpty()) state.focus = ERASE
+                SUBMIT -> state.focus = ERASE
                 QUERY -> if (prefs != null) state.focus = REMOVE
                 SAVE -> if (history.isNotEmpty()) state.focus = CLEAR
                 CATEGORY -> state.switchCategory(1)

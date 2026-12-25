@@ -85,6 +85,8 @@ internal fun SearchView(
                     else -> light
                 }, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (!editing && state.offerFullSearch(channelName != null))
+                SearchChip("Искать на YouTube",focus == SUBMIT)
             if (state.text.isNotEmpty()) CloseButton("Очистить запрос", focus == ERASE)
         }
         Spacer(Modifier.height(22.dp))
@@ -102,7 +104,11 @@ internal fun SearchView(
                 Text("Не удалось загрузить результаты", Modifier.padding(end = 16.dp), color = soft, fontSize = 17.sp)
                 SearchChip("Повторить", focus == RETRY)
             }
-            state.groups.isEmpty() -> Text(if(channelName == null) "В каталоге ничего не найдено" else "В последних публикациях ничего не найдено", color = soft, fontSize = 17.sp)
+            state.groups.isEmpty() -> Text(when {
+                channelName != null -> "В последних публикациях ничего не найдено"
+                state.offerFullSearch(false) -> "Нет быстрых подсказок"
+                else -> "Ничего не найдено"
+            }, color = soft, fontSize = 17.sp)
             else -> Results(state, library, pinMode)
         }
     }

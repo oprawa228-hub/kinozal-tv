@@ -10,6 +10,10 @@ internal data class HomePosition(val row: Int, val column: Int)
 // catalogue. Row lengths, including the compact channel strip, are independent.
 internal class HomeShelves(val rows: List<HomeShelf>) {
     val items = rows.flatMap { it.cards }
+    private val byOwner = buildMap<String,Film> {
+        for (f in items) if (f.kind == Kind.VIDEO && f.channelId.isNotBlank()) putIfAbsent(f.channelId,f)
+    }
+    fun sample(ownerId: String): Film? = byOwner[ownerId]
     private val starts = rows.runningFold(0) { start, row -> start + row.cards.size }
 
     fun position(index: Int): HomePosition {
@@ -19,6 +23,33 @@ internal class HomeShelves(val rows: List<HomeShelf>) {
     }
 
     fun index(at: HomePosition) = starts[at.row] + at.column
+
+    fun firstVisibleRow(row: Int, anchor: String?): Int = when {
+        row < 0 || rows.isEmpty() -> -1
+        row > 0 && rows.getOrNull(row-1)?.key == anchor -> row-1
+        else -> row.coerceAtMost((rows.size-2).coerceAtLeast(0))
+    }
+
+    fun visibleCards(focus: HomePosition?, first: Int, memory: Map<String,Selection>): List<Film> {
+        if (rows.isEmpty()) return emptyList()
+        val from = first.coerceIn(0,rows.lastIndex)
+        val count = when {
+            focus == null -> 1
+            rows[from].channels || rows.getOrNull(from+1)?.channels == true -> 3
+            else -> 2
+        }
+        return buildList {
+            for (i in from until minOf(from+count,rows.size)) {
+                val row = rows[i]
+                val stored = memory[row.key]
+                val at = if (focus != null && i == focus.row) focus.column else indexFor(row.cards,stored?.id,stored?.fallback ?: 0)
+                val slots = if(row.channels) 7 else 3
+                val start = (at - slots/2).coerceIn(0,(row.cards.size-slots).coerceAtLeast(0))
+                val end = minOf(start + slots + if(row.channels) 0 else 1,row.cards.size)
+                addAll(row.cards.subList(start,end))
+            }
+        }
+    }
 
     // Share one cache budget between the next shelf and the active carousel.
     // Avoid enqueuing the strip already peeking into view below the channels.
@@ -32,12 +63,14 @@ internal class HomeShelves(val rows: List<HomeShelf>) {
         }
         val below = rows.asSequence().drop(firstHidden).flatMap { row ->
             val saved = memory[row.key]
+            val slots = if (row.channels) 7 else 3
             val start = if(saved == null) 0 else
-                (indexFor(row.cards,saved.id,saved.fallback)-1).coerceIn(0,(row.cards.size-3).coerceAtLeast(0))
-            row.cards.asSequence().drop(start).take(3)
+                (indexFor(row.cards,saved.id,saved.fallback)-slots/2).coerceIn(0,(row.cards.size-slots).coerceAtLeast(0))
+            row.cards.asSequence().drop(start).take(slots)
         }.take(limit).toList()
-        if(focus == null || active == null || active.channels) return below
-        val right = active.cards.asSequence().drop((focus.column-1).coerceAtLeast(0)+4)
+        if(focus == null || active == null) return below
+        val right = active.cards.asSequence().drop(if(active.channels) (focus.column-3).coerceAtLeast(0)+7
+            else (focus.column-1).coerceAtLeast(0)+4)
         val reserve = minOf(below.size,(limit+1)/2)
         return (below.take(reserve) + right.take(limit-reserve) + below.drop(reserve)).take(limit)
     }
@@ -133,4 +166,72 @@ internal fun homeShelves(input: List<Film>, headings: Map<String,String> = empty
     add("more","Ещё для вас",plain.drop(9))
     if(channels.isNotEmpty()) rows.add(minOf(1,rows.size),HomeShelf("channels","Каналы",channels.values.toList()))
     return HomeShelves(rows)
+}
+
+// Build each account batch once off the UI thread. A later batch must not
+// "discover" a topic by taking previously visible videos out of their rows.
+internal fun accountHomeShelves(
+    previous: HomeShelves?, added: List<Film>, headings: Map<String,String>, heroKey: String?
+): HomeShelves {
+    val known = previous?.items?.mapTo(hashSetOf()) { it.key }.orEmpty()
+    val batch = homeShelves(added.filterNot { it.key == heroKey || it.key in known }, headings)
+    if (previous == null || previous.rows.isEmpty()) return batch
+    val rows = previous.rows.toMutableList()
+    for (row in batch.rows) {
+        if (row.channels || row.key == "playlists") {
+            val at = rows.indexOfFirst { it.key == row.key }
+            if (at < 0) rows.add(row)
+            else {
+                val prior = rows[at]
+                val cards = mergeShelfCards(prior.cards,row.cards)
+                if(cards != prior.cards) rows[at] = HomeShelf(row.key,row.title,cards)
+            }
+        } else {
+            // Different pages can use the same section title. Keys are independent
+            // of translated text, so each carousel keeps its own selected card.
+            val title = if(row.key == "picks") "Ещё для вас" else row.title
+            rows += HomeShelf("page/" + row.cards.first().key,title,row.cards)
+        }
+    }
+    return HomeShelves(rows)
+}
+
+private fun mergeShelfCards(prior: List<Film>, added: List<Film>): List<Film> {
+    val merged = prior.associateByTo(linkedMapOf()) { it.key }
+    for (item in added) {
+        val old = merged[item.key]
+        if (old == null || old.thumb.isBlank() && item.thumb.isNotBlank()) merged[item.key] = item
+    }
+    return merged.values.toList()
+}
+
+internal fun HomeShelves.withExtraCards(extra: List<Film>): HomeShelves {
+    if (extra.isEmpty() || rows.isEmpty()) return this
+    val out = rows.toMutableList()
+    val channels = extra.filter { it.kind == Kind.CHANNEL && Resource(it.kind,it.id).valid && it.title.isNotBlank() }
+    if (channels.isNotEmpty()) {
+        val at = out.indexOfFirst { it.channels }
+        if (at < 0) out.add(1,HomeShelf("channels","Каналы",channels.distinctBy { it.id }))
+        else {
+            val old = out[at]
+            val cards = mergeShelfCards(old.cards,channels)
+            if (cards != old.cards) out[at] = HomeShelf(old.key,old.title,cards)
+        }
+    }
+    if (out.none { it.key == "playlists" }) extra.firstOrNull { it.kind == Kind.PLAYLIST }?.let {
+        out += HomeShelf("playlists","Плейлисты",listOf(it))
+    }
+    return if (out == rows) this else HomeShelves(out)
+}
+
+// One edge press owns at most one continuation and cannot steal focus later.
+internal data class HomeAdvance(val token: String, val fromKey: String) {
+    fun resolve(token: String?, area: Area, currentKey: String?, feed: HomeShelves,
+                memory: Map<String,Selection>): HomePosition? {
+        if (token != this.token || area != Area.WALL || fromKey != currentKey) return null
+        val index = feed.items.indexOfFirst { it.key == fromKey }
+        if (index < 0) return null
+        val from = feed.position(index)
+        return feed.move(from,Remote.DOWN,memory)?.takeUnless { it == from }
+    }
 }

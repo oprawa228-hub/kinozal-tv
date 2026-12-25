@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SearchStateTest {
+    @Test fun fullSearchActionOnlyFollowsUnsubmittedTextOutsideAChannel() {
+        val state = SearchState()
+        assertFalse(state.offerFullSearch(false))
+        state.change("NASA",confirmed=false)
+        assertTrue(state.offerFullSearch(false))
+        assertFalse(state.offerFullSearch(true))
+        state.submit("NASA",null)
+        assertFalse(state.offerFullSearch(false))
+        assertFalse(checkNotNull(state.pending).delayed)
+        state.change("NASA live",confirmed=false)
+        assertTrue(state.offerFullSearch(false))
+    }
     private val video = Film("v", "Видео", "Автор")
     private val channel = Film("c", "Автор", "@author", kind = Kind.CHANNEL)
     private val playlist = Film("p", "Подборка", "Автор", kind = Kind.PLAYLIST)

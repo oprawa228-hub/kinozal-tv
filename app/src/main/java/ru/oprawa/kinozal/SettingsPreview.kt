@@ -60,7 +60,7 @@ private fun SettingsGroup.explanation(signed: Boolean) = when(this) {
 private fun Setting.description(lib: Library, option: Int): String = when(this) {
     ACCOUNT -> SettingsGroup.ACCOUNT.explanation(lib.signedIn)
     CLOCK -> "Дата и время на главной, в разделе «Для вас» и часы на панели плеера."
-    MOTION -> "Плавное раскрытие меню и движение в примерах. При отключении сразу виден результат."
+    MOTION -> "Плавное раскрытие меню, прокрутка главной и движение в примерах. Выключите для мгновенного перехода."
     SECTIONS -> "OK скрывает раздел или возвращает его. Удерживайте OK, чтобы изменить порядок."
     PINS -> "Быстрый доступ к каналам из меню. Можно переместить или убрать канал, сохранив подписку."
     HIDDEN -> "Верните в рекомендации скрытое видео или канал."
@@ -346,10 +346,11 @@ private fun BoxScope.DataSample(lib: Library, item: Setting, value: String, opti
 @Composable
 private fun BoxScope.RailSample(lib: Library,item: Setting,tick: Long) {
     val expansion = if(item!=MOTION || !lib.flag("motion")) 1f else sampleRailExpansion(tick)
-    PreviewScene(previewPlayhead(tick),0,Modifier.fillMaxSize().graphicsLayer { translationX = 143.dp.toPx()*expansion })
+    val menuWidth = (46+143*expansion).dp
+    PreviewScene(previewPlayhead(tick),0,Modifier.fillMaxSize(),menuWidth=menuWidth)
     val pins = lib.list("pins")
     val pages = lib.sections()
-    Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width((46+143*expansion).dp)
+    Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(menuWidth)
         .clipToBounds().background(Base.copy(.97f))) {
         Column(Modifier.wrapContentWidth(Alignment.Start,unbounded=true).width(189.dp).align(Alignment.CenterStart).fillMaxHeight().padding(8.dp),
             verticalArrangement=Arrangement.Center) {

@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -50,37 +49,17 @@ private fun shelfScroll(first: Int, anchor: String, motion: Boolean, extent: Dp?
 }
 
 @Composable
-internal fun HomeWall(h: HomeState, edge: State<Dp>) {
-    val feed = h.homeFeed
-    val current = feed.position(h.index(feed.items))
-    if(feed.rows.isEmpty()) return
-    val first = current.row.coerceAtMost((feed.rows.lastIndex-1).coerceAtLeast(0))
-    val motion = h.lib.flag("motion")
-    val focused = h.area == Area.WALL
-    BoxWithConstraints(Modifier.fillMaxSize().padding(top=14.dp,start=25.dp)) {
-        val videoHeight = maxHeight / 2
-        val channelsHeight = 166.dp
-        val scroll = shelfScroll(first,feed.rows[first].key,motion,
-            if(feed.rows[first].channels) channelsHeight else videoHeight)
-        LazyColumn(Modifier.fillMaxSize().shelfEdge(edge).slideWithRail(edge),state=scroll,userScrollEnabled=false) {
-            itemsIndexed(feed.rows,key={ _,row -> row.key }) { index, row ->
-                val saved = h.shelfPositions[row.key]
-                val position = if(index == current.row) current.column else indexFor(row.cards,saved?.id,saved?.fallback ?: 0)
-                val hasFocus = focused && current.row == index
-                Column(Modifier.fillMaxWidth().height(if(row.channels) channelsHeight else videoHeight)) {
-                    Box(Modifier.height(40.dp).fillMaxWidth().padding(end=CatalogListWidth + 192.dp),contentAlignment=Alignment.CenterStart) {
-                        Label(row.title,22,if(hasFocus) White else Color(0xffd6d8dd),true)
-                    }
-                    if(row.channels) HomeChannels(h,row,if(hasFocus) position else -1,position)
-                    else HomeVideos(h,row,if(hasFocus) position else -1,position,videoHeight-48.dp)
-                }
-            }
+internal fun Shelf(h: HomeState, row: HomeShelf, focused: Boolean, currentColumn: Int?, height: Dp) {
+    val position = currentColumn ?: run {
+        val saved by remember(h,row.key) { derivedStateOf(structuralEqualityPolicy()) { h.shelfPositions[row.key] } }
+        indexFor(row.cards,saved?.id,saved?.fallback ?: 0)
+    }
+    Column(Modifier.fillMaxWidth().height(height)) {
+        Box(Modifier.height(40.dp).fillMaxWidth().padding(end=CatalogListWidth + 192.dp),contentAlignment=Alignment.CenterStart) {
+            Label(row.title,22,if(focused) White else Color(0xffd6d8dd),true)
         }
-        if(h.lib.flag("clock")) Box(Modifier.align(Alignment.TopEnd).padding(end=30.dp).height(40.dp),
-            contentAlignment=Alignment.CenterEnd) { WatchClock() }
-        if(first + 2 < feed.rows.size && (feed.rows[first].channels || feed.rows[first+1].channels))
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Base))))
+        if(row.channels) HomeChannels(h,row,if(focused) position else -1,position)
+        else HomeVideos(h,row,if(focused) position else -1,position,height-48.dp)
     }
 }
 
@@ -100,17 +79,23 @@ private fun HomeVideos(h: HomeState, row: HomeShelf, focus: Int, position: Int, 
             horizontalArrangement=Arrangement.spacedBy(gap),
             contentPadding=PaddingValues(end=if(more) 71.dp else 30.dp)) {
             itemsIndexed(cards,key={ _,film -> film.key }) { index, film ->
-                RichCard(CardDetails(h,film),index == focus,h.lib,Modifier.width(width).height(height),split=size)
+                val lead = !h.connected && row.key == "picks" && index < 3
+                RichCard(CardDetails(h,film,lead),index == focus,h.lib,Modifier.width(width).height(height),split=size)
             }
         }
-        if(first+3 < cards.size) EdgeShade(Modifier.align(Alignment.CenterEnd))
+        if(first+3 < cards.size) EdgeShade(Modifier.align(Alignment.CenterEnd),poster)
     }
 }
 
 @Composable
-private fun EdgeShade(modifier: Modifier) {
-    Box(modifier.width(56.dp).fillMaxHeight()
-        .background(Brush.horizontalGradient(listOf(Color.Transparent,Base))))
+private fun EdgeShade(modifier: Modifier, poster: Dp) {
+    // Hint at the next poster, but never show half a byline or a sliced avatar.
+    Column(modifier.width(63.dp).fillMaxHeight()) {
+        Box(Modifier.fillMaxWidth().height(poster)
+            .background(Brush.horizontalGradient(listOf(Color.Transparent,Base))))
+        Box(Modifier.fillMaxWidth().weight(1f)
+            .background(Brush.horizontalGradient(0f to Color.Transparent,.12f to Base,1f to Base)))
+    }
 }
 
 @Composable
@@ -125,9 +110,7 @@ internal fun HomeChannels(h: HomeState,row: HomeShelf,focus: Int,position: Int=0
             horizontalArrangement=Arrangement.spacedBy(gap),contentPadding=PaddingValues(end=30.dp)) {
             itemsIndexed(row.cards,key={ _,item -> item.key }) { index, item ->
                 val selected = index == focus
-                val sample = remember(item.id,h.homeFeed) {
-                    h.homeFeed.items.firstOrNull { it.kind == Kind.VIDEO && it.channelId == item.id }
-                }
+                val sample = h.homeFeed.sample(item.id)
                 val author = if(item.thumb.isBlank() && sample != null) CardDetails(h,sample).channel() ?: item else item
                 Column(Modifier.width(width).highlight(selected),horizontalAlignment=Alignment.CenterHorizontally) {
                     Box(Modifier.size(76.dp).then(if(selected) Modifier.border(3.dp,White,CircleShape) else Modifier)

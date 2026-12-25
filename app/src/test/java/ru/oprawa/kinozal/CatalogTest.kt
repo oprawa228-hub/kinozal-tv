@@ -67,7 +67,9 @@ class CatalogTest {
         val first = result.entries.first()
         assertTrue(first.short)
         assertFalse(first.live)
-        assertTrue(result.entries.last().live)
+        // A feed's old ID is not a live-status signal. The player resolves the
+        // actual stream type even if a legacy feed has no status information.
+        assertFalse(result.entries.last().live)
         assertEquals(Instant.parse("2026-12-10T00:00:00Z").toEpochMilli(), first.published)
         assertEquals("Видео & наука", first.title)
         assertEquals("Строка один\nСтрока два", first.info)
@@ -91,11 +93,19 @@ class CatalogTest {
     }
 
     @Test fun embedRequiresActualTitleAndDoesNotInventChannelId() {
+        assertFalse(checkNotNull(parseEmbed("1NnJYU17ulc", """{"title":"Recording"}""")).live)
         assertNull(parseEmbed(movie.id, """{"type":"video"}"""))
         val row = parseEmbed("3EuPOpmeric", """{"title":"Test","author_name":"NASA"}""")!!
         assertEquals("NASA", row.author)
         assertTrue(row.channelId.isEmpty())
         assertFalse(row.live)
+    }
+
+    @Test fun typingDoesNotAdvertiseExpiredBroadcasts() = runBlocking {
+        val suggestions = Catalog.search("NASA",confirmed=false)
+        assertTrue(suggestions.any { it.kind == Kind.CHANNEL && it.id == nasa.channelId })
+        assertFalse(suggestions.any { it.live || it.id == nasa.id })
+        assertFalse(featured.any { it.live })
     }
 
     @Test fun sharedLinksRejectUserInfoAndSupportLiveShortsAndWatch() {

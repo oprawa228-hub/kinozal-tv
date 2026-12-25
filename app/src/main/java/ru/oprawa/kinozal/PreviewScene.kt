@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -23,10 +25,10 @@ import kotlin.math.sin
 // including when paused or used as a thumbnail in another example.
 @Composable
 internal fun PreviewScene(phase: Float, variant: Int, modifier: Modifier = Modifier,
-                          reserveClock: Boolean = false) {
+                          reserveClock: Boolean = false, menuWidth: Dp = 0.dp) {
     val picture = remember(variant, reserveClock) { LakePicture(variant, reserveClock) }
     Canvas(modifier) {
-        drawIntoCanvas { picture.draw(it.nativeCanvas, size.width, size.height, phase) }
+        drawIntoCanvas { picture.draw(it.nativeCanvas, size.width, size.height, phase, menuWidth.toPx()) }
     }
 }
 
@@ -106,7 +108,7 @@ private class LakePicture(private val variant: Int, private val reserveClock: Bo
     private val leaf = tone(0xff7b425d, 0xff204365, 0xff20817c)
     private val light = tone(0xffffec93, 0xffa0ffdd, 0xfffffdda)
 
-    fun draw(c: Frame, width: Float, height: Float, phase: Float) {
+    fun draw(c: Frame, width: Float, height: Float, phase: Float, menuWidth: Float) {
         if (width <= 0f || height <= 0f) return
         val unit = max(height / 270f, width / 550f)
         val span = width / unit
@@ -180,7 +182,11 @@ private class LakePicture(private val variant: Int, private val reserveClock: Bo
             // The real date and clock share the upper-right corner of the home example.
             layer {
                 if (reserveClock) scale(.86f, .86f, span * .44f, 211f)
-                LakeCats.paint(this, span, phase, variant)
+                // Mirror Home: the landscape stays still and the foreground
+                // uses the remaining width. Keep both faces inside the preview.
+                val inset = (menuWidth / unit).coerceIn(0f,(span - 262f).coerceAtLeast(0f))
+                translate(inset,0f)
+                LakeCats.paint(this, span-inset, phase, variant)
             }
             for (i in 0..5) {
                 val x = (i * 23f - 4f) * (.20f + .80f * wide)

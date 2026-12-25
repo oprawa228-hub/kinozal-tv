@@ -20,7 +20,9 @@ data class Film(
     val remotePosition: Long = 0,
     val scheduledAt: Long = 0, val replay: Boolean = false
 ) {
-    val key get() = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
+    // Film is immutable. Reusing the key avoids building a string for every
+    // skipped item when a D-pad selection is restored in a long shelf.
+    val key = (if (youtube) "yt" else "media") + "/" + kind + "/" + id
     fun channel(): Film? = when {
         kind == Kind.CHANNEL -> this
         channelId.isBlank() -> null
@@ -36,7 +38,9 @@ val nasa = Film("zY-ep8L9KGQ","Live Video from the International Space Station (
     channelId = "UCLA_DiR1FfKNvjuUpBHmylQ")
 val games = Film("lnbauMvIlVE","Когда выйдут Twin Mirror, Amnesia: Rebirth и Ghostrunner, 2-й сезон Fallout 76, анонс EA Desktop…","StopGame",channelId="UCq7JZ8ATgQWeu6sDM1czjhg")
 val google = Film("M7lc1UVf-VE","YouTube Developers Live: Embedded Web Player Customization","Google for Developers",channelId="UC_x5XG1OV2P6uZZ5FSM9Ttw")
-val featured = listOf(nasa, beast, lofi, games, google)
+// A live URL in a bundled list expires while its channel stays searchable.
+// Only offer broadcasts from a current provider response.
+val featured = listOf(beast, games, google)
 // Keep the fixtures out of LibraryKt's static initializer so release shrinking can discard them.
 private object DebugFilms {
     val iceland = Film("iceland","Исландия. Деттифосс","Jason Eppink", youtube = false, length = 29575,

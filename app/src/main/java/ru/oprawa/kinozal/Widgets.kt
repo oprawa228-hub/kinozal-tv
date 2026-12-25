@@ -133,7 +133,11 @@ fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, ba
         if (content != null) {
             val scale = if (letterbox) ContentScale.Fit else ContentScale.Crop
             Image(remember(content) { content.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = scale,
-                filterQuality = FilterQuality.High)
+                // UHD thumbnails are already decoded near the output size. A single
+                // bilinear sample keeps the original pixels and avoids a cubic pass
+                // across every moving cover. Preserve the high quality hero/avatar.
+                filterQuality = if (LocalUhdCatalog.current && !large && request?.video == true)
+                    FilterQuality.Low else FilterQuality.High)
         } else if (film.kind == Kind.CHANNEL) Label(film.title.take(1).uppercase(),14,bold=true)
         else if (!film.youtube && !local && request == null) Label("HLS",26,Muted,true)
     }

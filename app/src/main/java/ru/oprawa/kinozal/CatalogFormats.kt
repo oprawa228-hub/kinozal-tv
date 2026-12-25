@@ -73,7 +73,7 @@ internal fun parseFeed(ref: Resource, xml: String): Feed {
             if (!videoId.matches(id) || name.isEmpty() || !channelId.matches(authorId)) continue
             if (ref.kind == Kind.CHANNEL && ref.id != authorId) continue
             val known = featured.firstOrNull { it.id == id }
-            add(Film(id, name, node.text("name"), live = known?.live == true || id == "1NnJYU17ulc",
+            add(Film(id, name, node.text("name"),
                 length = known?.length ?: 0L, thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
                 channelId = authorId, info = node.text("media:description").take(5000),
                 published = timestamp(node.text("published")),
@@ -94,7 +94,7 @@ internal fun parseEmbed(id: String, raw: String): Film? {
     val channel = resource(item.optString("author_url"))?.takeIf { it.kind == Kind.CHANNEL }
     // A name alone is not proof of authorship. Only associate a known, verified video ID.
     val known = featured.firstOrNull { it.id == id }
-    return Film(id, title, author, live = known?.live == true || id == "1NnJYU17ulc",
+    return Film(id, title, author,
         length = known?.length ?: 0L, channelId = channel?.id ?: known?.channelId.orEmpty(),
         thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg")
 }

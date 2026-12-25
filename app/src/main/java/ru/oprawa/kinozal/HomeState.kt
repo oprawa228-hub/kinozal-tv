@@ -27,8 +27,11 @@ fun Library.order(): List<Page> {
     return restoreSectionOrder(prefs.getString("order",null))
 }
 fun Library.sections() = listOf(Page.SEARCH,Page.HOME) + order().filter { flag(it.name) }
-fun indexFor(items: List<Film>, key: String?, fallback: Int): Int =
-    items.indexOfFirst { it.key == key }.takeIf { it >= 0 } ?: fallback.coerceIn(0,items.lastIndex.coerceAtLeast(0))
+fun indexFor(items: List<Film>, key: String?, fallback: Int): Int {
+    val at = fallback.coerceIn(0,items.lastIndex.coerceAtLeast(0))
+    if (key == null || items.getOrNull(at)?.key == key) return at
+    return items.indexOfFirst { it.key == key }.takeIf { it >= 0 } ?: at
+}
 fun nextIndex(index: Int, key: Remote, count: Int, columns: Int): Int {
     if(count < 1) return 0
     return when(key) {
@@ -65,6 +68,12 @@ data class Popup(val film: Film, val extra: Boolean = false, val index: Int = 0,
 class HomeState(val lib: Library) {
     val connected = lib.signedIn
     internal val shortFeed = ShortFeedState()
+    internal var shortEntry by mutableStateOf(ShortEntry.IDLE)
+    internal var menuVisit by mutableIntStateOf(0)
+        private set
+    internal val shortSelected by derivedStateOf {
+        area == Area.MENU && menu.getOrNull(cursor) == Page.SHORTS
+    }
     val shelvesShown get() = if(connected) accountShelves else shelves
     var beforeAccount by mutableStateOf(Area.MENU)
     fun account() { beforeAccount = area; area = Area.ACCOUNT }
@@ -106,15 +115,21 @@ class HomeState(val lib: Library) {
     var pinIndex by mutableIntStateOf(0)
     var popup by mutableStateOf<Popup?>(null)
     var message by mutableStateOf("")
-    var online by mutableStateOf(lib.list("feed.v3"))
+    var online by mutableStateOf(lib.list("feed.v3").filterNot { it.live || it.scheduledAt > 0 })
     private var slate by mutableStateOf(emptyList<Suggestion>())
     private fun candidates() = if(connected) online else (online + featured).distinctBy { it.key }
     private fun hero() = if (connected) accountHero(online) else lib.unfinished()?.takeUnless(::muted) ?:
-        (featured + online).firstOrNull { !it.short && !muted(it) }
-    var featuredFilm by mutableStateOf(hero() ?: nasa)
-    val hasHero get() = if (connected) online.any { it == featuredFilm && !it.short && it.kind == Kind.VIDEO } else !muted(featuredFilm)
+        (online + featured).firstOrNull { it.kind == Kind.VIDEO && !it.short && it.scheduledAt == 0L && !muted(it) }
+    var featuredFilm by mutableStateOf(hero() ?: beast)
+    val hasHero by derivedStateOf(structuralEqualityPolicy()) {
+        if (connected) online.any { it == featuredFilm && !it.short && it.kind == Kind.VIDEO }
+        else {
+            lib.revision
+            !muted(featuredFilm)
+        }
+    }
     fun rank(resetHero: Boolean = false) {
-        if(resetHero || !hasHero) featuredFilm = hero() ?: nasa
+        if(resetHero || !hasHero) featuredFilm = hero() ?: beast
         if(connected) return
         val ranked = recommendations(candidates(), lib.list("history"), lib.list("later") + lib.list("saved"),
             pins, subscriptions, lib.list("excluded").map { it.id }.toSet(), lib.list("hidden").map { it.key }.toSet(),
@@ -132,7 +147,7 @@ class HomeState(val lib: Library) {
     val continuations = mutableStateMapOf<String,String>()
     // Pressing Down on a long last shelf may request ONE page even if the
     // horizontal selection is far from its end. Never chase the next cursor.
-    internal var requestedHomePage by mutableStateOf<String?>(null)
+    internal var requestedHomePage by mutableStateOf<HomeAdvance?>(null)
     internal var pagingFailure by mutableStateOf<String?>(null)
     internal var uploadArchive by mutableStateOf<UploadArchive?>(null)
     var busy by mutableStateOf(false)
@@ -159,6 +174,7 @@ class HomeState(val lib: Library) {
         return byChannel[film.channelId]?.let { film.copy(authorThumb=it) } ?: film
     }
     var feedFailed by mutableStateOf(false)
+    internal var guestFeedStamp: GuestFeedStamp? = null
     val fetched = mutableStateMapOf<String,List<Film>>()
     val selections = mutableStateMapOf<String,Selection>()
     private val authors by derivedStateOf { recentSubscriptionAuthors(fetched["subs/all"].orEmpty().map(::detailed)) }
@@ -203,7 +219,10 @@ class HomeState(val lib: Library) {
             }
         }
     }
-    internal var homeHeadings by mutableStateOf<Map<String,String>>(emptyMap())
+    internal var accountHome by mutableStateOf<HomeShelves?>(null)
+    internal var wallAnchor by mutableStateOf<String?>(null)
+        private set
+    private var anchoredShelf: String? = null
     internal val shelfPositions = mutableStateMapOf<String,Selection>()
     // Some TV cards carry the author's name but no channel endpoint. Only use
     // a verified public byline for the exact video when it becomes available.
@@ -213,13 +232,25 @@ class HomeState(val lib: Library) {
         }.distinctBy { it.id }
     }
     internal val homeFeed by derivedStateOf {
-        homeShelves(withDiscovery(baseRows,discovery) + resolvedOwners,homeHeadings)
+        accountHome?.withExtraCards(discovery + resolvedOwners)
+            ?: homeShelves(withDiscovery(baseRows,discovery) + resolvedOwners)
     }
     fun picks(): List<Film> = homeFeed.items
     fun homeRows(): List<Film> = baseRows
+    internal fun repeatWithinShelf(key: Remote) {
+        if (area != Area.WALL || popup != null || homeFeed.rows.isEmpty()) return
+        val here = homeFeed.position(index(homeFeed.items))
+        // Holding Left stops at the first card. Opening the rail takes a fresh press.
+        homeFeed.move(here,key,shelfPositions)?.takeIf { it != here }?.let(::pickHome)
+    }
     internal fun pickHome(at: HomePosition) {
         val row = homeFeed.rows.getOrNull(at.row) ?: return
         val item = row.cards.getOrNull(at.column) ?: return
+        requestedHomePage = null
+        if (anchoredShelf != row.key) {
+            anchoredShelf = row.key
+            wallAnchor = homeFeed.rows[minOf(at.row,(homeFeed.rows.size-2).coerceAtLeast(0))].key
+        }
         shelfPositions[row.key] = Selection(item.key,at.column)
         selections["HOME"] = Selection(item.key,homeFeed.index(at))
     }
@@ -238,6 +269,8 @@ class HomeState(val lib: Library) {
     }
     fun select(items: List<Film>, at: Int) { items.getOrNull(at)?.let { selections[group] = Selection(it.key,at) } }
     fun showMenu() {
+        shortEntry = ShortEntry.IDLE
+        menuVisit++
         origin = area
         cursor = menu.indexOf(page).takeIf { it>=0 } ?: 1
         area = Area.MENU
@@ -285,6 +318,10 @@ class HomeState(val lib: Library) {
     }
     fun enterMenu() {
         val chosen = menu.getOrNull(cursor)
+        if (chosen == Page.SHORTS) {
+            shortEntry = ShortEntry.OPEN
+            return
+        }
         if(chosen == null) {
             val pinned = pins.getOrNull(cursor - menu.size)
             when {
@@ -303,22 +340,33 @@ class HomeState(val lib: Library) {
         when(chosen) {
             Page.SEARCH -> { search = SearchState(); area = Area.SEARCH }
             Page.HOME -> home()
-            Page.TEST,Page.SHORTS -> area = Area.GRID
+            Page.TEST -> area = Area.GRID
             else -> area = Area.LIST
         }
     }
     fun handle(key: Remote, exit: () -> Unit, play: (Film) -> Unit) {
-        val items = grid()
-        val at = index(items)
-        val current = items.getOrNull(at)?.let(::detailed)
-        when(area) {
-            Area.MENU -> when(key) {
+        if (key != Remote.DOWN || area != Area.WALL) requestedHomePage = null
+        if (area == Area.MENU) {
+            val before = cursor
+            when(key) {
                 Remote.UP -> cursor = (cursor-1).coerceAtLeast(0)
                 Remote.DOWN -> cursor = (cursor+1).coerceAtMost(menu.size + pins.size)
-                Remote.RIGHT,Remote.OK -> enterMenu()
+                Remote.RIGHT -> if (page == Page.HOME && menu.getOrNull(cursor) == page) area = origin else enterMenu()
+                Remote.OK -> enterMenu()
                 Remote.BACK -> if(page == Page.HOME) area = origin else home()
                 else -> Unit
             }
+            if (cursor != before || area != Area.MENU) {
+                // Invalidate even a fast out-and-back before the next Compose frame.
+                shortEntry = ShortEntry.IDLE
+                menuVisit++
+            }
+            return
+        }
+        val items = grid()
+        val at = index(items)
+        val current = if (key == Remote.OK || key == Remote.HOLD) items.getOrNull(at)?.let(::detailed) else null
+        when(area) {
             Area.HERO,Area.MORE -> when(key) {
                 Remote.LEFT  -> if(area == Area.MORE) area = Area.HERO else showMenu()
                 Remote.RIGHT -> if(!hasHero) showMenu() else if(area == Area.HERO) area = Area.MORE
@@ -400,9 +448,12 @@ class HomeState(val lib: Library) {
                         val next = homeFeed.move(here,key,shelfPositions)
                         when {
                             next == null -> if(key == Remote.LEFT) showMenu() else area = Area.HERO
-                            next == here && pagingFailure == group && key in listOf(Remote.DOWN,Remote.RIGHT) ->
-                                pagingFailure = null
-                            next == here && key == Remote.DOWN && connected -> requestedHomePage = continuations[group]
+                            next == here && key == Remote.DOWN && connected -> {
+                                val token = continuations[group]
+                                if (token != null && items.isNotEmpty()) requestedHomePage = HomeAdvance(token,items[at].key)
+                                if (pagingFailure == group) pagingFailure = null
+                            }
+                            next == here && pagingFailure == group && key == Remote.RIGHT -> pagingFailure = null
                             else -> pickHome(next)
                         }
                     }

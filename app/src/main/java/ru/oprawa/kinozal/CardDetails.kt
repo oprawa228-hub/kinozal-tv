@@ -50,13 +50,20 @@ internal fun Film.withCardDetails(extra: Film?): Film {
 private fun Film.needsDetails() = youtube && kind == Kind.VIDEO && !short &&
     (authorThumb.isBlank() || author.isBlank() || !live && published == 0L && publishedText.isBlank())
 
+// Two uploads by the same author share an avatar, never a translation. If the
+// second card finished first, don't let its avatar suppress the lead title.
+internal fun Film.needsBylineLookup(resolved: Film, lead: Boolean) =
+    needsDetails() && (resolved.needsDetails() ||
+        lead && !live && scheduledAt == 0L && !resolved.title.hasRussian() &&
+        resolved.title.any { it in 'A'..'Z' || it in 'a'..'z' })
+
 // A card can become visible in the middle of preloading. Both paths join the same lookup
 // and retain only the public byline in this profile's in-memory cache.
-internal suspend fun resolveCardDetails(h: HomeState, film: Film): Film {
+internal suspend fun resolveCardDetails(h: HomeState, film: Film, lead: Boolean = false): Film {
     if(!film.needsDetails()) return film
     val lockId = film.channelId.ifBlank { film.id }
     return cardLocks[lockId.hashCode() and 63].withLock {
-        if(h.metadata[film.key] == null && h.detailed(film).needsDetails()) {
+        if(h.metadata[film.key] == null && film.needsBylineLookup(h.detailed(film),lead)) {
             try {
                 val fresh = portraits.withPermit {
                     withContext(Dispatchers.Default) { completeByline(film,publicVideoData(film.id,true)) }
@@ -71,12 +78,12 @@ internal suspend fun resolveCardDetails(h: HomeState, film: Film): Film {
 }
 
 @Composable
-internal fun CardDetails(h: HomeState, film: Film): Film {
+internal fun CardDetails(h: HomeState, film: Film, lead: Boolean = false): Film {
     if(!film.needsDetails()) return film
-    if (LocalHomePanelVisible.current) LaunchedEffect(h,film) {
+    if (LocalHomePanelVisible.current) LaunchedEffect(h,film,lead) {
         if(h.metadata[film.key] != null) return@LaunchedEffect
         delay(380)
-        resolveCardDetails(h,film)
+        resolveCardDetails(h,film,lead)
     }
     // Completion of a different card's request must not invalidate this whole row.
     val enriched by remember(h,film) { derivedStateOf(structuralEqualityPolicy()) { h.detailed(film) } }
