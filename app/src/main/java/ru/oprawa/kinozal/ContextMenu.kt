@@ -98,10 +98,10 @@ fun ContextMenu(h: HomeState, play: (Film) -> Unit) {
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(.64f)).padding(end=34.dp),contentAlignment=Alignment.CenterEnd) {
-        Column(Modifier.width(346.dp).background(Color(0xff191b1d),Corner).padding(18.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.width(384.dp).background(Color(0xff191b1d),Corner).padding(18.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Poster(f,Modifier.width(100.dp).aspectRatio(16f/9))
-                Column(Modifier.padding(start=12.dp)) { Label(f.title,15,White,true,2);Label(f.author,13,Muted) }
+                Column(Modifier.padding(start=12.dp)) { Label(f.title,15,White,true,5);Label(f.author,13,Muted) }
             }
             Spacer(Modifier.height(9.dp))
             if(showReason) Label(h.reason(f),16,lines=4)

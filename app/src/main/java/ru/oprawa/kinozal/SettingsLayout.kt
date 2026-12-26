@@ -149,9 +149,9 @@ internal fun AboutOprawaTube(update: () -> Unit, back: () -> Unit) {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Label("Что нового",25,bold=true)
             listOf(
-                "Preview 29" to "На главной первый ряд плавно поднимается. Удерживайте ← или →, чтобы листать видео в ряду.",
-                "Preview 28" to "Разборы из Oprawa Tabs открываются на весь экран и на Google TV Streamer.",
-                "Preview 27" to "Смотрите разборы в окне поверх Oprawa Tabs без записи в историю."
+                "Preview 30" to "На Google TV Streamer прокрутка и меню стали плавнее. Задержитесь на карточке, чтобы прочитать длинное название.",
+                "Shorts" to "Возврат к предыдущему ролику стал быстрее. Если запуск затянулся, справа появится индикатор.",
+                "Сохранённые" to "В гостевой библиотеке появилась подсказка, как сохранить первое видео."
             ).forEach { (version,note) ->
                 Spacer(Modifier.height(4.dp))
                 Label(version,16,SettingsMint,true)

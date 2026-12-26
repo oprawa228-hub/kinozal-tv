@@ -3,8 +3,11 @@ package ru.oprawa.kinozal
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,6 +18,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
@@ -208,7 +214,8 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             val split = h.page in listOf(Page.SUBS,Page.LIBRARY,Page.COLLECTION)
             val wide = expanded || split
             val target = if(wide) CatalogPaneWidth else CatalogRailWidth
-            val edge = if(split || !lib.flag("motion")) rememberUpdatedState(target)
+            val nativeRail = supportsSlideMotion(lib.flag("motion")) && h.page == Page.HOME && h.hasHero
+            val edge = if(split || nativeRail || !lib.flag("motion")) rememberUpdatedState(target)
                 else animateDpAsState(target, animationSpec=tween(RailDurationMs, easing=RailEasing),label="rail")
             val home = h.page == Page.HOME || (h.page == Page.SEARCH && h.area != Area.SEARCH)
             val viewport = if(home) Modifier.padding(start=CatalogRailWidth) else Modifier.catalogueSpace(edge)
@@ -226,7 +233,13 @@ internal fun Home(h: HomeState, lib: Library, changeProfile: (Int) -> Unit, tv: 
             }
             if (h.inChannel) ChannelHeader(h, expanded)
             Row(Modifier.width(CatalogPaneWidth).clipToBounds()) {
-                Rail(h,expanded,edge=if(split) null else edge)
+                // The strip clips the menu on the same display frame. Read its
+                // visibility at draw time so a close never exposes a second card.
+                val slides = LocalUhdSlides.current
+                val labels = if (nativeRail && !expanded && slides != null) remember(slides) {
+                    derivedStateOf { if (slides.closing) CatalogPaneWidth else CatalogRailWidth }
+                } else edge
+                Rail(h,expanded,edge=if (split) null else labels)
                 if(split && !expanded) ListPane(h)
             }
             if(h.popup != null) ContextMenu(h,play)
@@ -264,33 +277,38 @@ internal fun Hero(h:HomeState, edge:State<Dp>, wall: Boolean = false) {
 }
 
 @Composable
-internal fun HeroHeader(h: HomeState, edge: State<Dp>) {
-    val f = CardDetails(h,h.featuredFilm,lead = !h.connected)
-    val duration = h.lib.duration(f)
-    val pos = h.lib.start(f)
-    val resume = pos > 0 && duration > pos
+internal fun HeroArtwork(f: Film, image: PosterData, edge: State<Dp>, modifier: Modifier = Modifier) {
     val uhd = LocalUhdCatalog.current
+    val stationary = supportsSlideMotion(true)
     // Keep the 4K artwork and both static gradients in one retained render layer.
     // Blend it directly onto the opaque canvas. No second full-size dimming fill in 4K.
     val artwork = if (uhd) Modifier.graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
-        alpha = 1f - railExpansion(edge.value) * .28f
+        alpha = if (stationary) 1f else 1f - railExpansion(edge.value) * .28f
     } else Modifier
-    Box(Modifier.fillMaxWidth().height(348.dp)) {
-        Box(Modifier.fillMaxWidth().height(348.dp).drawWithContent {
-            val reveal = railExpansion(edge.value)
-            val hidden = if (uhd) CatalogListWidth.toPx() * reveal else 0f
-            clipRect(left = hidden) {
-                this@drawWithContent.drawContent()
-                if (!uhd && reveal > 0f) drawRect(Base, alpha = reveal * .28f)
-            }
-        }.then(artwork)) {
-            Poster(f,Modifier.matchParentSize(),true)
-            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-                0f to Base,.38f to Base.copy(.92f),.76f to Base.copy(.45f),1f to Base.copy(.28f))))
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                0f to Base.copy(.32f),.3f to Color.Transparent,.63f to Color.Transparent,1f to Base)))
+    Box(modifier.fillMaxWidth().height(348.dp).drawWithContent {
+        val reveal = railExpansion(edge.value)
+        val hidden = if (uhd && !stationary) CatalogListWidth.toPx() * reveal else 0f
+        clipRect(left = hidden) {
+            this@drawWithContent.drawContent()
+            if (!uhd && reveal > 0f) drawRect(Base, alpha = reveal * .28f)
         }
+    }.then(artwork)) {
+        PosterContent(image,f,Modifier.matchParentSize(),true)
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            0f to Base,.38f to Base.copy(.92f),.76f to Base.copy(.45f),1f to Base.copy(.28f))))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to Base.copy(.32f),.3f to Color.Transparent,.63f to Color.Transparent,1f to Base)))
+    }
+}
+
+@Composable
+internal fun HeroHeader(h: HomeState, edge: State<Dp>, f: Film, image: PosterData, withArtwork: Boolean) {
+    val duration = h.lib.duration(f)
+    val pos = h.lib.start(f)
+    val resume = pos > 0 && duration > pos
+    Box(Modifier.fillMaxWidth().height(348.dp)) {
+        if (withArtwork) HeroArtwork(f,image,edge)
         // Reserve the open menu's width for both states. The poster and
         // clock stay anchored, even for a two-line title at 115%.
         Box(Modifier.fillMaxWidth().height(257.dp).slideWithRail(edge).padding(start=25.dp,end=CatalogListWidth + 30.dp)) {
@@ -394,6 +412,10 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
             Spacer(Modifier.height(10.dp))
         }
         if(items.isEmpty()) {
+            if (showSavedHelp(h.page, h.group, h.connected, h.busy, h.failure)) {
+                EmptySaved()
+                return@Column
+            }
             val text = when {
                 h.busy -> "Получаем видео…"
                 h.connected && h.accountError.isNotEmpty() -> h.accountError
@@ -417,5 +439,41 @@ private fun Grid(h:HomeState, title:String, columns:Int) {
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+}
+
+internal fun showSavedHelp(page: Page, group: String, connected: Boolean, busy: Boolean, failed: Boolean) =
+    page == Page.LIBRARY && group == "saved" && !connected && !busy && !failed
+
+@Composable
+private fun EmptySaved() {
+    Column(Modifier.fillMaxSize().padding(bottom=56.dp), horizontalAlignment=Alignment.CenterHorizontally,
+        verticalArrangement=Arrangement.Center) {
+        Canvas(Modifier.size(38.dp)) {
+            val w = size.width
+            val h = size.height
+            val bookmark = Path().apply {
+                moveTo(w*.18f, h*.9f)
+                lineTo(w*.18f,h*.18f)
+                quadraticTo(w*.18f,h*.09f,w*.27f,h*.09f)
+                lineTo(w*.73f,h*.09f)
+                quadraticTo(w*.82f,h*.09f,w*.82f,h*.18f)
+                lineTo(w*.82f,h*.9f)
+                lineTo(w*.5f,h*.69f)
+                close()
+            }
+            drawPath(bookmark,Muted,style=Stroke(2.8.dp.toPx(),join=StrokeJoin.Round))
+        }
+        Spacer(Modifier.height(20.dp))
+        Label("Здесь появятся сохранённые видео",22,bold=true)
+        Spacer(Modifier.height(17.dp))
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Label("Удерживайте",17,Muted)
+            Label("ОК",14,bold=true,modifier=Modifier.border(1.dp,Muted.copy(.64f),RoundedCornerShape(5.dp))
+                .padding(horizontal=5.dp,vertical=2.dp))
+            Label("на карточке видео.",17,Muted)
+        }
+        Spacer(Modifier.height(5.dp))
+        Label("Выберите «Ещё» → «В сохранённые».",17,Muted)
     }
 }

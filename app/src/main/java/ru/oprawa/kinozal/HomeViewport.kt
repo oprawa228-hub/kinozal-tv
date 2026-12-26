@@ -95,44 +95,56 @@ internal fun HomeScene(h: HomeState, edge: State<Dp>, wall: Boolean) {
         val rowIndex = current?.row ?: -1
         val first = feed.firstVisibleRow(rowIndex,h.wallAnchor)
         val target = track.anchor(first)
+        val pan = rememberHomePan(h, motion, target, track, edge)
         val offset = remember(h,motion) { Animatable(target) }
-        val y = remember(track,offset,target) {
-            { if (motion && track.adjacent(offset.value,target)) offset.value else target }
+        val y = remember(track,offset,target,pan) {
+            { if (motion && pan == null && track.adjacent(offset.value,target)) offset.value else target }
         }
         LaunchedEffect(offset,target) {
             if (offset.value == target) return@LaunchedEffect
-            if (motion && track.adjacent(offset.value,target)) offset.animateTo(target,tween(185))
+            if (motion && pan == null && track.adjacent(offset.value,target)) offset.animateTo(target,tween(185))
             else offset.snapTo(target)
         }
         // Only the visible range is read in composition. Frame-by-frame
         // motion is a translation in the render layer, not a new layout pass.
-        val range by remember(y) { derivedStateOf(structuralEqualityPolicy()) { track.visible(first,y()) } }
-        val showHero by remember(y) { derivedStateOf(structuralEqualityPolicy()) { first < 0 || y() < 243f } }
+        val range by remember(y) { derivedStateOf(structuralEqualityPolicy()) { track.visible(first,pan?.from ?: y()) } }
+        val showHero by remember(y) { derivedStateOf(structuralEqualityPolicy()) { first < 0 || (pan?.from ?: y()) < 243f } }
         val visits = remember(h,track) { HomePanelVisits() }
         val near = first <= 0
         val retainHero = visits.includeHero(first >= 0,near)
         val retainWall = visits.includeWall(first >= 0,near)
         val retained = if (retainWall) visits.includeRows(range) else range
         SideEffect { visits.committed(first >= 0,near,retained) }
-        if (showHero || retainHero) HomePanel(showHero) {
-            Box(Modifier.fillMaxWidth().graphicsLayer { translationY = -y() * density }) {
-                HeroHeader(h,edge)
-            }
+        // The large poster keeps a single slot when leaving or returning to the
+        // top. Moving it between two compositions forced a fresh GPU upload.
+        val separate = supportsSlideMotion(motion)
+        val film = if (showHero || retainHero) CardDetails(h,h.featuredFilm,lead = !h.connected) else null
+        // The hero may leave both the layout and the poster LRU while the user
+        // scrolls. Keep just its current bitmap, with no background requests.
+        val hero = rememberPoster(h.featuredFilm,large=true,visible=showHero)
+        if (separate && film != null) HomePanel(showHero) {
+            HeroArtwork(film,hero,edge,Modifier.captureSlide(pan,SlidePart.ART))
         }
-        // All shelves slide under the same menu. One transform and one edge
-        // falloff cover the viewport, including the partially visible bottom row.
-        Box(Modifier.matchParentSize().padding(start=25.dp)
-            .shelfEdge(edge) { track.shadeTop(y()) }.slideWithRail(edge)) {
-            for (i in retained) {
-                val row = feed.rows[i]
-                key(row.key) {
-                    val column = current?.takeIf { it.row == i }?.column
-                    SceneShelf(h,row,i in range,active && column != null,column,track.top(i),track.size(i),y)
+        Box(Modifier.matchParentSize().shelfEdge(edge) { track.shadeTop(y()) }.captureSlide(pan)) {
+            if (showHero || retainHero) HomePanel(showHero) {
+                Box(Modifier.fillMaxWidth().graphicsLayer { translationY = -y() * density }) {
+                    HeroHeader(h,edge,requireNotNull(film),hero,!separate)
+                }
+            }
+            // All shelves slide under the same menu. One transform and one edge
+            // falloff cover the viewport, including the partially visible bottom row.
+            Box(Modifier.matchParentSize().padding(start=25.dp).slideWithRail(edge)) {
+                for (i in retained) {
+                    val row = feed.rows[i]
+                    key(row.key) {
+                        val column = current?.takeIf { it.row == i }?.column
+                        SceneShelf(h,row,i in range,active && column != null,column,track.top(i),track.size(i),y)
+                    }
                 }
             }
         }
         if (h.lib.flag("clock")) {
-            Box(Modifier.align(Alignment.TopEnd).drawWithCache {
+            Box(Modifier.align(Alignment.TopEnd).captureSlide(pan,SlidePart.CLOCK).drawWithCache {
                 val shade = Brush.verticalGradient(listOf(Base,Base.copy(alpha=.78f),Color.Transparent))
                 onDrawBehind {
                     if (y() != target) drawRect(shade)

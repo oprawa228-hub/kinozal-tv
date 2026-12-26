@@ -103,7 +103,7 @@ internal fun BoxScope.NativeOverlay(s: NativeSession, markers: List<Segment>, do
             Timeline(s.position,s.duration,markers,stamp(s.duration),s.chapters)
         }
     }
-    val message = s.message ?: if (s.buffering) "Загрузка…" else null
+    val message = s.message ?: if (s.buffering && (!s.film.short || s.firstFrame)) "Загрузка…" else null
     if (message != null && s.panel != NativePanel.CHOICES) {
         TransportText(message, 16, modifier = Modifier.align(Alignment.Center)
             .background(Color(0xDC131416), CircleShape).padding(20.dp, 10.dp))

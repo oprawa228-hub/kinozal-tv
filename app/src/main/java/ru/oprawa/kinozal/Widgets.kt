@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,6 +108,15 @@ internal val coverGradient = Brush.linearGradient(
 
 @Composable
 fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, backdrop: Brush = coverGradient) {
+    val data = rememberPoster(film, large)
+    PosterContent(data, film, modifier, large, backdrop)
+}
+
+@Immutable
+internal data class PosterData(val image: Bitmap?, val request: PosterRequest?, val local: Boolean)
+
+@Composable
+internal fun rememberPoster(film: Film, large: Boolean, visible: Boolean = LocalHomePanelVisible.current): PosterData {
     val context = LocalContext.current.applicationContext
     val local = BuildConfig.DEBUG && !film.youtube && film.stream.isEmpty()
     val request = remember(film.id, film.kind, film.youtube, film.thumb, film.short, local, large) {
@@ -116,16 +128,25 @@ fun Poster(film: Film, modifier: Modifier = Modifier, large: Boolean = false, ba
         // On a miss keep the producer alive while a better cover replaces its fallback.
         val hit = remember { PosterStore.cached(request, fullSize) }
         hit ?: run {
-            val visible = LocalHomePanelVisible.current
+            val complete = remember { booleanArrayOf(false) }
             produceState<Bitmap?>(if (fullSize) PosterStore.cached(request) else null, visible) {
-                if (!visible) return@produceState
+                if (!visible || complete[0]) return@produceState
                 val debugFrame: (() -> Bitmap?)? = if (local) ({ debugPoster(context) }) else null
                 val bitmap = PosterStore.cached(request, fullSize)
                     ?: PosterStore.load(request, fullSize, debugFrame) { value = it }
-                if (bitmap != null) value = bitmap
+                if (bitmap != null) {
+                    value = bitmap
+                    complete[0] = true
+                }
             }.value
         }
     }
+    return remember(image,request,local) { PosterData(image,request,local) }
+}
+
+@Composable
+internal fun PosterContent(data: PosterData, film: Film, modifier: Modifier, large: Boolean, backdrop: Brush = coverGradient) {
+    val (image,request,local) = data
     val letterbox = image != null && film.short && image.width < image.height
     val showBackdrop = image == null || image.hasAlpha() || letterbox
     Box(if (showBackdrop) modifier.background(backdrop) else modifier,contentAlignment=Alignment.Center) {
@@ -197,7 +218,8 @@ fun Avatar(film: Film, diameter: Int = 26) {
 @Composable
 internal fun RichCard(
     film: Film, focused: Boolean, lib: Library, modifier: Modifier,
-    compact: Boolean = false, overlay: Boolean = false, split: SplitGridSize? = null
+    compact: Boolean = false, overlay: Boolean = false, split: SplitGridSize? = null,
+    readTitle: Boolean = false
 ) {
     val channel = film.kind == Kind.CHANNEL
     val playlist = film.kind == Kind.PLAYLIST
@@ -232,13 +254,40 @@ internal fun RichCard(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(.94f).padding(bottom=4.dp).height(3.dp))
         }
         Spacer(Modifier.height(if(split != null) SplitCaptionGap.dp else 8.dp))
+        val reading = readTitle && focused && film.kind == Kind.VIDEO && LocalHomePanelVisible.current
+        var full by remember(reading,film.key,film.title) { mutableStateOf(false) }
+        var clipped by remember(film.title,split,LocalDensity.current) { mutableStateOf(false) }
+        if (reading && clipped && !full) {
+            LaunchedEffect(film.key,film.title) {
+                delay(700)
+                full = true
+            }
+        }
+        val expanded = full && clipped && reading
         Row(Modifier.fillMaxWidth().then(bounds),horizontalArrangement=Arrangement.spacedBy(8.dp),
             verticalAlignment=Alignment.Top) {
-            if(!channel && (film.author.isNotBlank() || split != null && film.authorThumb.isNotBlank()))
+            if(!expanded && !channel && (film.author.isNotBlank() || split != null && film.authorThumb.isNotBlank()))
                 Avatar(film, if(overlay) 25 else 30)
             Column(Modifier.weight(1f)) {
-                Label(film.title,if(overlay) 14 else 15, White, true, split?.titleLines ?: 2)
-                if(!channel) Row(Modifier.fillMaxWidth().padding(top=3.dp),
+                if (expanded) {
+                    // Measure only the settled selection. The row and poster are fixed even at 115%.
+                    // Font scaling may be nonlinear. Scale a single line first, then reserve
+                    // all three lines and room for rounding on odd display densities.
+                    val titleHeight = with(LocalDensity.current) { 14.sp.toDp() * 3 + 3.dp }
+                    BasicText(film.title,Modifier.fillMaxWidth().heightIn(max=titleHeight),
+                        style = TextStyle(color=White, fontWeight=FontWeight.Bold,
+                            letterSpacing=(-.15).sp,lineHeight=14.sp),
+                        autoSize=TextAutoSize.StepBased(12.sp,14.sp,.5.sp),
+                        maxLines=3,overflow=TextOverflow.Ellipsis)
+                } else if (readTitle && film.kind == Kind.VIDEO) {
+                    Text(film.title,color=White,fontSize=15.sp,lineHeight=18.sp,
+                        maxLines=2,overflow=TextOverflow.Ellipsis,letterSpacing=(-.15).sp,
+                        fontWeight=FontWeight.Bold,onTextLayout={ clipped = it.hasVisualOverflow })
+                } else Label(film.title,if(overlay) 14 else 15, White, true, split?.titleLines ?: 2)
+                if(expanded) {
+                    Text(listOf(film.author,date).filter(String::isNotBlank).joinToString("  ·  "),
+                        color=Muted,fontSize=12.sp,lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                } else if(!channel) Row(Modifier.fillMaxWidth().padding(top=3.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(film.author.isNotBlank()) Label(film.author,13,if(focused) White else Muted,
                         modifier=Modifier.weight(1f,fill=false))

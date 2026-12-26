@@ -120,6 +120,7 @@ open class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalLibrary provides library,
                         LocalTvAccount provides tv,
                         LocalUhdCatalog provides (scale == 2f),
+                        LocalUhdSlides provides (if (scale == 2f) uhd?.slides else null),
                         LocalDensity provides Density(density.density * scale, density.fontScale * textScale)) {
                         fun close() {
                             channelPanel = null
@@ -147,7 +148,7 @@ open class MainActivity : ComponentActivity() {
                             library.set("youtubeHistory",enable)
                             askHistory = false
                         } else {
-                            val warm = rememberShortWarmup()
+                            val warm = rememberShortWarmup(library)
                             LaunchedEffect(film?.short) { if(film?.short != true) warm.clear() }
                             if (film == null) {
                                 if (shorts)

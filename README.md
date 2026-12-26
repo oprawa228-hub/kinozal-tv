@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**[Скачать APK · 0.4.0 Preview 29](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.29/OprawaTube-0.4.0-preview.29.apk)**　 · 　[Обзор в MP4 · 0:32](https://github.com/oprawa228-hub/kinozal-tv/raw/refs/heads/main/docs/showcase/obzor.mp4)　 · 　[Руководство](GUIDE.md)　 · 　[Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)
+**[Скачать APK · 0.4.0 Preview 30](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.30/OprawaTube-0.4.0-preview.30.apk)**　 · 　[Обзор в MP4 · 0:32](https://github.com/oprawa228-hub/kinozal-tv/raw/refs/heads/main/docs/showcase/obzor.mp4)　 · 　[Руководство](GUIDE.md)　 · 　[Все выпуски](https://github.com/oprawa228-hub/kinozal-tv/releases)
 
 </div>
 
@@ -10,7 +10,7 @@
 
 Независимый русскоязычный клиент YouTube для **Android TV 8.0 и новее** и **Google TV**. Найдите ролик голосом, откройте ответы на комментарий, вернитесь к пропущенному моменту эфира или включите подкаст с чёрным экраном. Для просмотра общедоступных видео можно начать без входа.
 
-**Новое в Preview 29** · Нажмите ↓ под большим видео. Первый ряд поднимется вместе с обложками. Удерживайте ← или →, чтобы пролистать длинную подборку. Если ненадолго открыть боковое меню, → на «Главной» вернёт к той же карточке. [Карта управления](GUIDE.md#главная).
+**Новое в Preview 30** · На Google TV Streamer 4K главная и боковое меню двигаются плавнее. Задержитесь на карточке с длинным названием, чтобы прочитать ещё одну строку. В Shorts быстрее открывается предыдущий ролик. [Карта управления](GUIDE.md#главная).
 
 ## Обзор
 
@@ -47,7 +47,7 @@
 
 ## Установка
 
-1. [Скачайте Оправа Туб для телевизора](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.29/OprawaTube-0.4.0-preview.29.apk) и перенесите APK на телевизор или приставку.
+1. [Скачайте Оправа Туб для телевизора](https://github.com/oprawa228-hub/kinozal-tv/releases/download/v0.4.0-preview.30/OprawaTube-0.4.0-preview.30.apk) и перенесите APK на телевизор или приставку.
 2. Откройте APK через файловый менеджер и подтвердите установку в Android.
 3. Откройте «Оправа Туб». Следующий выпуск можно проверить в **Настройки → Дополнительно → Обновление**.
 

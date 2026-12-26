@@ -2,6 +2,8 @@ package ru.oprawa.kinozal
 
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,6 +14,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -66,7 +70,7 @@ internal fun ShortsDeck(h: HomeState, tv: TvAccount, openChannel: (Film) -> Unit
     var full by remember(h,h.menuVisit) { mutableStateOf(h.shortEntry == ShortEntry.OPEN) }
     var stopped by remember(h) { mutableStateOf(false) }
     var foreground by remember { mutableStateOf(host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    val warm = rememberShortWarmup()
+    val warm = rememberShortWarmup(library)
     var switchTime by remember(h) { mutableLongStateOf(0L) }
     DisposableEffect(host) {
         val observer = LifecycleEventObserver { _, event ->
@@ -97,7 +101,7 @@ internal fun ShortsDeck(h: HomeState, tv: TvAccount, openChannel: (Film) -> Unit
             return false
         }
         switchTime = clockMs()
-        if(delta < 0) warm.clear()
+        warm.moving(from.id,delta)
         if (!library.signedIn) report("Shorts switch from=${from.id} to=${next.id} index=${at+delta} size=${rows.size}")
         h.selections["SHORTS"] = Selection(next.key,at+delta)
         return true
@@ -166,4 +170,34 @@ internal fun ShortsDeck(h: HomeState, tv: TvAccount, openChannel: (Film) -> Unit
 internal fun BoxScope.ShortStill(film: Film) {
     Poster(film,Modifier.matchParentSize().alpha(.2f).blur(26.dp))
     Poster(film,Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(9f/16f))
+}
+
+internal fun shortLoadingDelay(since: Long, now: Long) = (1000L - (now-since)).coerceIn(0L,1000L)
+
+@Composable
+internal fun BoxScope.ShortLoading(since: Long, motion: Boolean) {
+    // The timer spans both stream resolution and Media3 startup, including a handoff
+    // while the badge is visible. No timer or input handler survives a clip change.
+    var show by remember(since) { mutableStateOf(shortLoadingDelay(since,clockMs()) == 0L) }
+    if (!show) {
+        LaunchedEffect(since) {
+            delay(shortLoadingDelay(since,clockMs()))
+            show = true
+        }
+        return
+    }
+    val rotation = if (motion) rememberInfiniteTransition(label="loading").animateFloat(
+        0f,360f,infiniteRepeatable(tween(1000,easing=LinearEasing)),label="rotation") else null
+    Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.32f),contentAlignment=Alignment.Center) {
+        Row(Modifier.background(Color(0xe3222428),RoundedCornerShape(22.dp))
+            .padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            Canvas(Modifier.size(14.dp)) {
+                val ring = Stroke(1.7.dp.toPx(),cap=StrokeCap.Round)
+                drawCircle(White.copy(.24f),style=ring)
+                drawArc(White,(rotation?.value ?: 0f) - 90f,108f,false,style=ring)
+            }
+            Label("Загружаем видео",14)
+        }
+    }
 }

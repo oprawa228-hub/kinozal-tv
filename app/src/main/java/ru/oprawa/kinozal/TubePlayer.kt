@@ -32,10 +32,14 @@ internal fun TubePlayer(
     var interruptions by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
+    val loadingSince = remember(preview,retry) {
+        if (film.short && !preview) switchTime.takeIf { retry == 0 && it > 0 } ?: clockMs() else null
+    }
     var visible by remember { mutableStateOf(true) }
     val host = LocalActivity.current as MainActivity
     var recoveryPosition by remember { mutableStateOf<Long?>(null) }
     fun load(target: TubeRoute, next: BroadcastIntent = intent) {
+        warm?.discard(film.id)
         route = target
         intent = next
         resolved = null
@@ -62,7 +66,7 @@ internal fun TubePlayer(
             },
             recommendationsVisible = recommendationsVisible, openChannel = openChannel.takeUnless { library.isolatedLesson },
             onPlaying=onPlaying, guide = guide, preview=preview, shortHome=shortHome,
-            warm=warm, nextShort=nextShort, switchTime=switchTime)
+            warm=warm, nextShort=nextShort, switchTime=switchTime, shortLoadingSince=loadingSince)
     } else {
         DisposableEffect(host) {
             val lifecycle = host.lifecycle
@@ -94,9 +98,11 @@ internal fun TubePlayer(
                 else failure = reason
             }
             try {
+                val key = ShortSourceKey(film.id,route,library.qualityCap,audio)
+                val reusable = film.short && retry == 0 && !film.live && film.scheduledAt == 0L &&
+                    warm != null && library.shortAhead
                 val result = withTimeoutOrNull(25000) {
-                    val key = ShortSourceKey(film.id,route,library.qualityCap,audio)
-                    val prepared = if(film.short && retry == 0) warm?.take(key,start) else null
+                    val prepared = if(reusable) warm.take(key,start) else null
                     if(prepared != null && !library.signedIn && !library.isolatedLesson) report("Shorts hit id=${film.id}")
                     val card = if (intent == BroadcastIntent.REPLAY || intent == BroadcastIntent.CHECK_ARCHIVE)
                         film.copy(live = false, replay = true, scheduledAt = 0, short = false)
@@ -115,6 +121,7 @@ internal fun TubePlayer(
                         return@LaunchedEffect
                     }
                     if(!library.signedIn && !library.isolatedLesson) report("Tube ready id=${film.id} ms=${clockMs()-start} source=${result.transport.kind} live=${result.film.live} chapters=${result.chapters.size}")
+                    if (reusable) warm.resolved(key,result,start)
                     resolved = result
                 } else failed(null,"YouTube не ответил вовремя")
             } catch (e: CancellationException) { throw e }
@@ -159,6 +166,8 @@ internal fun TubePlayer(
         val card = waiting?.card ?: film
         Box(Modifier.fillMaxSize().background(Base)) {
             if(film.short) ShortStill(film) else Poster(card, Modifier.fillMaxSize(), large = true)
+            if (loadingSince != null && visible && failure == null && waiting == null && !host.night.active)
+                ShortLoading(loadingSince,library.flag("motion"))
             if(preview || film.short && failure == null) return@Box
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 Color.Black.copy(alpha=.28f),Color.Black.copy(alpha=.97f)))))

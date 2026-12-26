@@ -66,7 +66,7 @@ internal fun Playing(film: Film, home: HomeState, library: Library, guide: Boole
                     val index = shorts.indexOfFirst { it.key == film.key }
                     val next = shorts.getOrNull(index + delta)
                     if (next != null) {
-                        if(delta < 0) warm.clear()
+                        warm.moving(film.id,delta)
                         val search = when(home.area) {
                             Area.SEARCH -> home.search
                             Area.WITHIN -> home.within

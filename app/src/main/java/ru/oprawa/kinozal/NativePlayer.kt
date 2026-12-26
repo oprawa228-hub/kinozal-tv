@@ -36,7 +36,7 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         refreshLive: (suspend () -> LiveSource)? = null, recommendationsVisible: Boolean = false,
         openChannel: ((Film) -> Unit)? = null, onPlaying: () -> Unit = {},
         preview: Boolean = false, shortHome: HomeState? = null, warm: ShortWarmup? = null,
-        nextShort: Film? = null, switchTime: Long = 0L, guide: () -> Unit) {
+        nextShort: Film? = null, switchTime: Long = 0L, shortLoadingSince: Long? = null, guide: () -> Unit) {
     val context = LocalContext.current
     val session = remember(film, library, tube) {
         val buffer = if (film.short && tube != null && !preview) warm?.claim(tube,library) else null
@@ -108,12 +108,20 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
         // STATE_ENDED clears playing in the same frame as the automatic hand-off.
         val keep = library.shortAhead && visible && session.firstFrame && (session.playing || session.ended) &&
             session.error == null
-        LaunchedEffect(session,nextShort?.id,keep) {
-            if(!keep || nextShort == null) { warm.clear(); return@LaunchedEffect }
+        LaunchedEffect(session,nextShort?.id,keep,visible,session.error) {
+            if(!library.shortAhead || !visible || session.error != null || tube == null) {
+                warm.clear()
+                return@LaunchedEffect
+            }
+            if(!keep) { warm.stopPreparing(); return@LaunchedEffect }
+            warm.displayed(tube)
             delay(240)
-            if(!session.disposed && !session.ended) warm.prepareNext(nextShort,library,context) {
-                !session.disposed && session.player.isPlaying && canBufferShort(
+            if(!session.disposed && !session.ended) {
+                val spare = { !session.disposed && session.player.isPlaying && canBufferShort(
                     session.player.totalBufferedDuration,session.player.duration - session.player.currentPosition)
+                }
+                if(nextShort != null) warm.prepareNext(nextShort,library,context,spare)
+                warm.prepareReturn(library,context,spare)
             }
         }
     }
@@ -281,6 +289,8 @@ internal fun NativePlayer(film: Film, library: Library, close: () -> Unit,
                 )
                 if(film.short && !session.firstFrame && session.error == null) {
                     Poster(film,Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(9f/16f))
+                    if (shortLoadingSince != null && visible && session.playing && !host.night.active)
+                        ShortLoading(shortLoadingSince,library.flag("motion"))
                 }
                 if (session.dim) Box(Modifier.fillMaxSize().background(Color.Black.copy(.55f)))
                 if (!preview && hasChat && chat.overlay && !host.night.active && !session.ended &&
